@@ -1,0 +1,141 @@
+import DoubleKit
+import SwiftUI
+
+/// Remote video full screen (or the idle screen), self-preview, HUD, debug pad and settings,
+/// all inside the orientation corrector so the whole UI turns together.
+struct RootView: View {
+    let model: AppModel
+    @State private var settingsOpen = false
+    @State private var hudVisible = true
+    @State private var hudFade: Task<Void, Never>?
+
+    var body: some View {
+        let settings = model.settings
+        ZStack {
+            Color.black.ignoresSafeArea()
+            stage
+            overlays
+            if settingsOpen {
+                SettingsView(model: model) { settingsOpen = false }
+                    .transition(.opacity)
+            }
+        }
+        .correctOrientation(
+            desired: settings.displayOrientation == .docked ? .portraitUpsideDown : nil,
+            actual: model.interfaceOrientation.orientation
+        )
+        .background(InterfaceOrientationProbe(observer: model.interfaceOrientation))
+        .onChange(of: settingsOpen) { _, open in model.media.previewRequested = open }
+        .onChange(of: hudKey, initial: true) { showHUD() }
+        .onAppear {
+            #if DEBUG
+            // `-OpenSettings YES` opens the settings at launch (screenshots, tests).
+            if UserDefaults.standard.bool(forKey: "OpenSettings") { settingsOpen = true }
+            #endif
+        }
+    }
+
+    @ViewBuilder
+    private var stage: some View {
+        if let track = model.media.presenterVideo {
+            RTCVideoView(track: track, fill: model.settings.videoFill)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { model.settings.videoFill.toggle() }
+                .onTapGesture { showHUD() }
+        } else if !model.remoteClients.isEmpty {
+            ConnectedWithoutVideo(model: model)
+        } else {
+            IdleScreen(model: model)
+        }
+    }
+
+    private var overlays: some View {
+        let settings = model.settings
+        return ZStack {
+            VStack {
+                StatusHUD(model: model)
+                    .opacity(hudVisible ? 1 : 0)
+                    .animation(.easeInOut(duration: 0.6), value: hudVisible)
+                Spacer()
+            }
+            .padding(.top, 16)
+
+            VStack {
+                Spacer()
+                HStack(alignment: .bottom) {
+                    if settings.showDebugPad {
+                        DebugDrivePad(model: model)
+                    }
+                    Spacer()
+                    if settings.showSelfPreview, model.media.isCapturing, !settingsOpen {
+                        RTCVideoView(track: model.media.localVideo, fill: true, mirrored: settings.mirrorSelfPreview)
+                            .frame(width: 150, height: 200)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.4), lineWidth: 1))
+                            .shadow(radius: 8)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .padding(20)
+            }
+
+            // Settings: hold the top-right corner for 2 s (passers-by won't open it by accident).
+            VStack {
+                HStack {
+                    Spacer()
+                    Color.clear
+                        .frame(width: 100, height: 100)
+                        .contentShape(Rectangle())
+                        .onLongPressGesture(minimumDuration: 2) { settingsOpen = true }
+                        .accessibilityLabel("Settings (hold)")
+                        .accessibilityAddTraits(.isButton)
+                }
+                Spacer()
+            }
+        }
+    }
+
+    /// Things worth showing the HUD again for.
+    private var hudKey: [String] {
+        [
+            model.driver?.id.rawValue ?? "-",
+            String(model.remoteClients.count),
+            String(model.robotStatus.connected),
+            model.robotStatus.kickstand.rawValue,
+            String(model.media.presenterVideo != nil),
+        ]
+    }
+
+    private func showHUD() {
+        hudVisible = true
+        hudFade?.cancel()
+        hudFade = Task {
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, model.media.presenterVideo != nil else { return }
+            hudVisible = false
+        }
+    }
+}
+
+/// Someone is connected but the iPad has no video from them (no camera, or still connecting).
+private struct ConnectedWithoutVideo: View {
+    let model: AppModel
+
+    var body: some View {
+        let names = model.remoteClients.map { $0.name ?? "Guest" }
+        let connecting = model.media.peerStates.values.contains { $0 == .new || $0 == .connecting }
+        VStack(spacing: 16) {
+            Image(systemName: connecting ? "antenna.radiowaves.left.and.right" : "video.slash")
+                .font(.system(size: 64))
+            Text(names.joined(separator: ", "))
+                .font(.largeTitle.bold())
+            Text(connecting ? "Connecting video…" : "Connected without a camera")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}

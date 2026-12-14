@@ -1,31 +1,25 @@
-import DoubleKit
 import SwiftUI
 
 @main
 struct DoubleRobotApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var model = AppModel()
 
     var body: some Scene {
         WindowGroup {
-            PlaceholderView()
+            RootView(model: model)
                 .statusBarHidden()
                 .persistentSystemOverlays(.hidden)
+                .preferredColorScheme(.dark)
         }
-    }
-}
-
-// TODO: replace with RootView once AppModel exists.
-private struct PlaceholderView: View {
-    var body: some View {
-        VStack(spacing: 12) {
-            Text("Double Robot")
-                .font(.largeTitle.bold())
-            Text("DoubleKit \(DoubleKitInfo.version) · robot: \(RobotStatus.disconnected.kickstand.rawValue)")
-                .font(.headline)
-                .foregroundStyle(.secondary)
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            switch phase {
+            case .active: model.becameActive()
+            case .inactive: model.resignedActive()
+            case .background: model.enteredBackground()
+            @unknown default: model.resignedActive()
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black)
-        .foregroundStyle(.white)
     }
 }

@@ -53,7 +53,9 @@ test:
 	swift test --package-path Packages/DoubleKit
 
 dev-server:
-	swift run --package-path Packages/DoubleKit double-dev-server --web "$(CURDIR)/Web" --port 8080
+	scripts/gen-cert.sh
+	swift run --package-path Packages/DoubleKit double-dev-server --web "$(CURDIR)/Web" --port 8080 \
+		--tls-port 8443 --p12 Generated/server.p12 --p12-password doublerobot
 
 device-check:
 	@test -f Config/Local.xcconfig || { echo "Device builds need Config/Local.xcconfig (copy Config/Local.xcconfig.example)."; exit 1; }

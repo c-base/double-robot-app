@@ -5,7 +5,8 @@ on the local network, and anyone with a browser can see and hear through it, tal
 drive. Video and audio use WebRTC; driving uses a WebSocket. The robot is reached over
 External Accessory (Bluetooth), with no Double SDK.
 
-Status: scaffold. See `docs/research/architecture-plan.md` for the design.
+Status: working in the simulator (simulated robot, test-pattern camera); not yet tested on an
+iPad in a real robot. See `docs/research/architecture-plan.md` for the design.
 
 ## Requirements
 
@@ -18,8 +19,13 @@ Status: scaffold. See `docs/research/architecture-plan.md` for the design.
 make gen         # TLS cert + DoubleRobot.xcodeproj (run after adding files)
 make test        # DoubleKit unit tests on macOS
 make run-sim     # build, install and launch in the iPad simulator
-make dev-server  # server + simulated robot on the Mac, http://localhost:8080
+make dev-server  # server + simulated robot on the Mac (no media): http://localhost:8080, https://localhost:8443
 ```
+
+In the simulator the app uses a simulated robot and a test pattern instead of the camera (with
+"▲ TOP" so you can check the picture's orientation in the browser). Its audio I/O is off by
+default because the simulator's voice-processing unit tends to crash the app; try it with
+`make run-sim SIM_ARGS="-SimulatorAudio YES"`.
 
 The Xcode project is generated and not checked in. Edit `project.yml` instead.
 
@@ -27,14 +33,50 @@ The Xcode project is generated and not checked in. Edit `project.yml` instead.
 
 1. `cp Config/Local.xcconfig.example Config/Local.xcconfig` and set your team ID and a bundle
    ID prefix.
-2. `make build-device`, then `make run-device DEVICE=<udid or name>`
-   (`xcrun devicectl list devices` lists them).
-3. Pair the robot in the iPad's Bluetooth settings (it shows up as `Double <serial>`).
+2. Connect the iPad (USB or the same network), then
+   `make build-device install-device run-device DEVICE=<udid or name>`
+   (`xcrun devicectl list devices` lists them). `run-device` stays attached to the app's
+   output; `make logs-sim` has no device equivalent, use Console.app with subsystem `doublerobot`.
+3. On first launch, allow the camera, the microphone and local network access. Without local
+   network access the page loads but video and audio never connect.
+
+## Setting up the robot
+
+1. Turn the robot on and pair it in the iPad's Settings › Bluetooth (it shows up as
+   `Double <serial>`).
+2. Start the app and dock the iPad in the robot's head **upside down**, with the camera at the
+   bottom. The app's default mode is "Docked": the screen is shown upside down, so it's upright
+   for people facing the robot, and the camera image is turned so the remote driver sees the
+   room upright.
+3. The idle screen shows whether the robot is connected. If it isn't, the orange line under
+   "Robot not connected" says what iOS can see (for example "No accessories visible" means the
+   robot isn't paired, or iPadOS doesn't offer it to the app). Settings › Robot shows the
+   accessory list, byte counters and an event log.
+
+## Settings
+
+Hold the **top-right corner of the screen for 2 seconds** (top-right as you look at it, in
+either mode). Settings take effect immediately:
+
+- **Mode**: Docked (upside down, the default) or Auto (follows the system, for using the iPad by
+  hand or on a stand).
+- **Camera rotation trim**: 0/90/180/270° extra clockwise rotation of the image sent to browsers.
+  Use it if the remote picture is turned on your iPad model; the "What browsers see" preview
+  shows the result.
+- Self-preview on/off and mirrored, remote video fill or fit (or double-tap the video).
+- Max speed and turn, allow takeover, require video for driving.
+- **Debug drive pad**: joystick, pole, Park/Stand and E-STOP on the iPad itself.
+- Access code on/off and **Regenerate code**, STUN server, robot source (Auto, Simulated,
+  Robot), robot diagnostics and the app log.
 
 ## Connecting from a browser
 
 Open `https://<ipad-ip>:8443` (shown on the iPad's idle screen, along with a QR code and the
-access code). The certificate is self-signed, so the browser warns once per device; click
+access code; the QR code's URL already contains the code). Click **Connect**. The first browser
+to connect drives; others watch and can take over. Drive with W A S D or the arrow keys (Shift
+for full speed), Space stops, R / F move the pole, 1 stands up, 2 parks. You can also drag the
+on-screen joystick. While anyone is connected, the iPad shows the driver's camera full screen
+and plays their audio. The certificate is self-signed, so the browser warns once per device; click
 through. Each checkout generates its own certificate in `Generated/` (git-ignored).
 
 If the browser won't accept it (Safari is the usual problem), either:
