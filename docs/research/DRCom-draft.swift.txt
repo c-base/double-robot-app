@@ -1,0 +1,99 @@
+enum AckType: UInt8, Sendable { case fireAndForget = 1, request = 2, ack = 3 }
+
+struct DRPacket: Sendable, Equatable {
+    var ack: AckType
+    var command: UInt8
+    var data: [UInt8]
+
+    var checksum: UInt8 {
+        let len = UInt16(data.count + 6)
+        return ([UInt8(len >> 8), UInt8(len & 0xff), ack.rawValue, command] + data)
+            .reduce(0, &+)
+    }
+
+    /// Wire form: every raw byte as a pair, `00 xx` for the start byte, `01 xx` for the rest.
+    func encoded() -> [UInt8] {
+        let len = UInt16(data.count + 6)
+        let raw = [UInt8(len >> 8), UInt8(len & 0xff), ack.rawValue, command] + data + [checksum]
+        var wire: [UInt8] = [0x00, 0x00]
+        wire.reserveCapacity(raw.count * 2 + 2)
+        for b in raw { wire.append(0x01); wire.append(b) }
+        return wire
+    }
+
+    /// Ack for a type-2 packet received from the robot.
+    func ackReply() -> DRPacket { DRPacket(ack: .ack, command: command, data: [checksum]) }
+}
+
+/// 127 + floor(v * 127), clamped 1...254 (computed in Double like the SDK).
+func axisByte(_ v: Double) -> UInt8 {
+    let v = v.isNaN ? 0 : v
+    return UInt8(min(max(127 + (v * 127).rounded(.down), 1), 254))
+}
+
+/// Streaming decoder mirroring -[DCBetty processByte:].
+struct DRDecoder: Sendable {
+    private var lastByte: UInt8 = 0xff
+    private var expectValue = false
+    private var state = 0
+    private var raw: [UInt8] = []   // len_hi, len_lo, ack, cmd, data...
+    private var need = 0
+
+    mutating func push(_ bytes: some Sequence<UInt8>) -> [DRPacket] {
+        var out: [DRPacket] = []
+        for b in bytes { if let p = push(b) { out.append(p) } }
+        return out
+    }
+
+    mutating func push(_ b: UInt8) -> DRPacket? {
+        defer { lastByte = b }
+        if lastByte == 0 && b == 0 {            // `00 00` = sync; this 00 is the start byte value
+            state = 1; raw = []; expectValue = false
+            return nil
+        }
+        if !expectValue { expectValue = true; return nil }   // marker byte (00 or 01)
+        expectValue = false
+        guard state >= 1 else { return nil }
+        switch state {
+        case 1, 2, 3: raw.append(b); state += 1                 // len_hi, len_lo, ack
+        case 4:                                                  // command
+            raw.append(b)
+            need = Int(raw[0]) << 8 | Int(raw[1])
+            need -= 6
+            state = need > 0 ? 5 : 6
+            if need < 0 { state = 0 }
+        case 5:
+            raw.append(b); need -= 1
+            if need == 0 { state = 6 }
+        case 6:
+            state = 0
+            guard raw.reduce(0, &+) == b, let ack = AckType(rawValue: raw[2]) else { return nil }
+            return DRPacket(ack: ack, command: raw[3], data: Array(raw[4...]))
+        default: state = 0
+        }
+        return nil
+    }
+}
+
+// Self-check against the hardware capture in double-robot-rs docs.
+func selfTest() {
+    precondition(DRPacket(ack: .fireAndForget, command: 0x1f, data: []).encoded()
+        == [0x00,0x00,0x01,0x00,0x01,0x06,0x01,0x01,0x01,0x1f,0x01,0x26])
+    precondition(DRPacket(ack: .request, command: 0x25, data: []).encoded()
+        == [0x00,0x00,0x01,0x00,0x01,0x06,0x01,0x02,0x01,0x25,0x01,0x2d])
+    var d = DRDecoder()
+    let rx: [UInt8] = [0x00, 0x00, 0x01,0x00,0x01,0x07,0x01,0x03,0x01,0x25,0x01,0x2d,0x01,0x5c,
+        0x00,0x00,0x01,0x00,0x01,0x12,0x01,0x02,0x01,0x26,0x01,0x04,0x01,0x16,0x01,0x03,0x01,0x31,0x01,0x30,
+        0x01,0x2d,0x01,0x30,0x01,0x30,0x01,0x34,0x01,0x39,0x01,0x38,0x01,0x32,0x01,0x1c,
+        0x00,0x00,0x01,0x00,0x01,0x15,0x01,0x02,0x01,0x20,0x01,0x18,0x01,0x00,0x01,0x01,0x01,0x01,0x01,0x01,
+        0x01,0x00,0x01,0x00,0x01,0x00,0x01,0x00,0x01,0x00,0x01,0x00,0x01,0x00,0x01,0x00,0x01,0x01,0x01,0x00,
+        0x01,0x53]
+    let ps = d.push(rx)
+    precondition(ps.count == 3, "got \(ps.count)")
+    precondition(ps[0] == DRPacket(ack: .ack, command: 0x25, data: [0x2d]))
+    precondition(ps[1].command == 0x26 && ps[1].data[1] == 22)
+    precondition(ps[2].command == 0x20 && ps[2].data[0] == 24)
+    precondition(axisByte(0.5) == 190 && axisByte(-0.5) == 63 && axisByte(1) == 254 && axisByte(-1) == 1)
+    print("ok")
+}
+selfTest()
