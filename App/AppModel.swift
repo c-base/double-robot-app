@@ -42,6 +42,10 @@ final class AppModel {
     private(set) var accessoryDiagnostics: AccessoryDiagnostics?
     private(set) var ipadStatus = IPadStatus()
     private(set) var log: [LogLine] = []
+    /// Set for a few seconds after an E-STOP, for the HUD banner.
+    private(set) var emergencyStopNotice: EmergencyStopNotice?
+    /// Counts E-STOPs; the debug pad stops its send loops when it changes.
+    private(set) var emergencyStopCount = 0
     /// Set when the TLS identity couldn't be loaded (HTTPS is then off).
     private(set) var identityError: String?
 
@@ -56,6 +60,7 @@ final class AppModel {
     @ObservationIgnored private var lifecycle: Task<Void, Never>?
     @ObservationIgnored private var lastDrivePublish: ContinuousClock.Instant?
     @ObservationIgnored private var networkWatcher: NetworkWatcher?
+    @ObservationIgnored private var noticeExpiry: Task<Void, Never>?
 
     init(settings: AppSettings = AppSettings()) {
         self.settings = settings
@@ -293,6 +298,7 @@ final class AppModel {
             }
         case .emergencyStop(let by):
             note("STOP from \(by?.rawValue ?? "iPad")")
+            emergencyStopped(by: by)
         case .robotStatus(let status):
             if status.connected != robotStatus.connected {
                 note(status.connected ? "robot connected" : "robot disconnected")
@@ -300,6 +306,19 @@ final class AppModel {
             robotStatus = status
         case .error(let message):
             note(message)
+        }
+    }
+
+    private func emergencyStopped(by client: ClientID?) {
+        emergencyStopCount += 1
+        let name = client.map { id in clients.first { $0.id == id }?.name ?? "Guest" } ?? "iPad"
+        let notice = EmergencyStopNotice(by: name)
+        emergencyStopNotice = notice
+        noticeExpiry?.cancel()
+        noticeExpiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, !Task.isCancelled, emergencyStopNotice == notice else { return }
+            emergencyStopNotice = nil
         }
     }
 
@@ -375,4 +394,10 @@ final class AppModel {
     // MARK: Local pad
 
     var hub: SessionHub { server.hub }
+}
+
+struct EmergencyStopNotice: Equatable {
+    let id = UUID()
+    /// Who pressed it: a browser's name, "Guest" or "iPad".
+    let by: String
 }

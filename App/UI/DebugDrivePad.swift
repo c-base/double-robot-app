@@ -4,14 +4,22 @@ import SwiftUI
 
 /// Local controls on the iPad (setting "Debug drive pad"). Acts as client `local-ipad` through
 /// `SessionHub.local*`, at 20 Hz like a browser, so the same watchdogs apply.
+///
+/// Send loops live only while a finger is down (`@GestureState`, which also resets when the
+/// system cancels the gesture) and while the iPad is the driver, the scene is active and no
+/// E-STOP happened. Each loop sends its final zero/stop itself, after its last repeat.
 struct DebugDrivePad: View {
     let model: AppModel
-    @State private var stick = StickState()
+    @Environment(\.scenePhase) private var scenePhase
 
     private var isDriver: Bool { model.driver?.isLocal == true }
+    /// Controls may send: the iPad drives and the app is in the foreground.
+    private var armed: Bool { isDriver && scenePhase == .active }
 
     var body: some View {
         let hub = model.hub
+        let armed = armed
+        let stops = model.emergencyStopCount
         VStack(spacing: 12) {
             HStack(spacing: 10) {
                 if isDriver {
@@ -31,12 +39,12 @@ struct DebugDrivePad: View {
             }
 
             HStack(alignment: .center, spacing: 16) {
-                Joystick(stick: stick, enabled: isDriver, hub: hub)
+                Joystick(armed: armed, stops: stops, hub: hub)
                 VStack(spacing: 8) {
-                    HoldButton(title: "Pole ▲", enabled: isDriver) { pressed in
+                    HoldButton(title: "Pole ▲", armed: armed, stops: stops) { pressed in
                         await hub.localPole(pressed ? .up : .stop)
                     }
-                    HoldButton(title: "Pole ▼", enabled: isDriver) { pressed in
+                    HoldButton(title: "Pole ▼", armed: armed, stops: stops) { pressed in
                         await hub.localPole(pressed ? .down : .stop)
                     }
                     HStack(spacing: 8) {
@@ -44,13 +52,52 @@ struct DebugDrivePad: View {
                         Button("Stand") { Task { await hub.localKickstand(.retract) } }
                     }
                     .buttonStyle(.bordered)
-                    .disabled(!isDriver)
+                    .disabled(!armed)
                 }
             }
         }
         .padding(14)
         .background(Color(white: 0.1).opacity(0.9), in: RoundedRectangle(cornerRadius: 20))
         .foregroundStyle(.white)
+    }
+}
+
+/// One repeating send loop: `first` once, `repeat` at an interval until stopped, then `final`
+/// once, all in the same task so the final zero/stop can't overtake an in-flight repeat. A new
+/// loop waits for the previous one's final send.
+@MainActor
+@Observable
+final class RepeatingSender {
+    private(set) var isRunning = false
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var previous: Task<Void, Never>?
+
+    func start(
+        every interval: Duration,
+        first: (@MainActor () async -> Void)? = nil,
+        repeat send: @escaping @MainActor () async -> Void,
+        final: @escaping @MainActor () async -> Void
+    ) {
+        guard task == nil else { return }
+        let previous = previous
+        isRunning = true
+        task = Task { @MainActor in
+            await previous?.value
+            if let first, !Task.isCancelled { await first() }
+            while !Task.isCancelled {
+                await send()
+                try? await Task.sleep(for: interval)
+            }
+            await final()
+        }
+    }
+
+    func stop() {
+        guard let task else { return }
+        task.cancel()
+        previous = task
+        self.task = nil
+        isRunning = false
     }
 }
 
@@ -63,18 +110,23 @@ final class StickState {
 }
 
 private struct Joystick: View {
-    let stick: StickState
-    let enabled: Bool
+    let armed: Bool
+    /// `AppModel.emergencyStopCount`: a change stops the loop.
+    let stops: Int
     let hub: SessionHub
-    @State private var loop: Task<Void, Never>?
-    private let radius: CGFloat = 80
+    /// Stick position while a finger is down; `nil` after the gesture ends or is cancelled.
+    @GestureState private var touch: CGPoint?
+    @State private var stick = StickState()
+    @State private var sender = RepeatingSender()
+    nonisolated private static let radius: CGFloat = 80
 
     var body: some View {
+        let radius = Self.radius
         ZStack {
             Circle().fill(.white.opacity(0.12))
             Circle().stroke(.white.opacity(0.4), lineWidth: 2)
             Circle()
-                .fill(enabled ? Color.accentColor : .gray)
+                .fill(armed ? Color.accentColor : .gray)
                 .frame(width: 60, height: 60)
                 .offset(x: stick.x * radius, y: -stick.y * radius)
         }
@@ -82,73 +134,83 @@ private struct Joystick: View {
         .contentShape(Circle())
         .gesture(
             DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    guard enabled else { return }
-                    var x = value.location.x / radius - 1
-                    var y = 1 - value.location.y / radius
-                    let length = (x * x + y * y).squareRoot()
-                    if length > 1 { x /= length; y /= length }
-                    stick.x = x
-                    stick.y = y
-                    if loop == nil { startLoop() }
-                }
-                .onEnded { _ in release() }
+                .updating($touch) { value, touch, _ in touch = Self.stickPosition(value.location) }
         )
-        .onDisappear { release() }
+        .onChange(of: touch) { old, new in
+            guard let new else { return stop() }
+            // Only a new touch starts the loop: after a stop (E-STOP, lost driver) the finger
+            // has to lift first. Each touch starts from neutral, which also re-arms the hub
+            // after an E-STOP that happened while the stick was idle.
+            if old == nil, armed {
+                move(to: new)
+                sender.start(
+                    every: .milliseconds(50),
+                    first: { [hub] in await hub.localDrive(throttle: 0, turn: 0) },
+                    repeat: { [stick, hub] in await hub.localDrive(throttle: stick.y, turn: stick.x) },
+                    final: { [hub] in await hub.localDrive(throttle: 0, turn: 0) }
+                )
+            } else if sender.isRunning {
+                move(to: new)
+            }
+        }
+        .onChange(of: armed) { _, armed in if !armed { stop() } }
+        .onChange(of: stops) { stop() }
+        .onDisappear { stop() }
         .accessibilityLabel("Drive joystick")
     }
 
-    /// Sends the stick at 20 Hz while held.
-    private func startLoop() {
-        let stick = stick
-        let hub = hub
-        loop = Task {
-            while !Task.isCancelled {
-                await hub.localDrive(throttle: stick.y, turn: stick.x)
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-        }
+    /// Finger location in the joystick's frame → stick position clamped to the unit circle.
+    nonisolated private static func stickPosition(_ location: CGPoint) -> CGPoint {
+        var x = location.x / radius - 1
+        var y = 1 - location.y / radius
+        let length = (x * x + y * y).squareRoot()
+        if length > 1 { x /= length; y /= length }
+        return CGPoint(x: x, y: y)
     }
 
-    private func release() {
-        loop?.cancel()
-        loop = nil
-        stick.x = 0
-        stick.y = 0
-        let hub = hub
-        Task { await hub.localDrive(throttle: 0, turn: 0) }
+    private func move(to position: CGPoint) {
+        stick.x = position.x
+        stick.y = position.y
+    }
+
+    private func stop() {
+        sender.stop()
+        move(to: .zero)
     }
 }
 
 /// Calls `action(true)` every 200 ms while pressed and `action(false)` once on release.
 private struct HoldButton: View {
     let title: String
-    let enabled: Bool
+    let armed: Bool
+    /// `AppModel.emergencyStopCount`: a change stops the repeats.
+    let stops: Int
     let action: @MainActor (Bool) async -> Void
-    @State private var repeater: Task<Void, Never>?
+    /// `true` while a finger is down; resets when the gesture ends or is cancelled.
+    @GestureState private var pressed = false
+    @State private var sender = RepeatingSender()
 
     var body: some View {
         Text(title)
             .font(.headline)
             .frame(width: 110, height: 44)
-            .background(.white.opacity(repeater == nil ? 0.15 : 0.35), in: RoundedRectangle(cornerRadius: 10))
-            .opacity(enabled ? 1 : 0.4)
+            .background(.white.opacity(sender.isRunning ? 0.35 : 0.15), in: RoundedRectangle(cornerRadius: 10))
+            .opacity(armed ? 1 : 0.4)
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        guard enabled, repeater == nil else { return }
-                        repeater = Task {
-                            while !Task.isCancelled {
-                                await action(true)
-                                try? await Task.sleep(for: .milliseconds(200))
-                            }
-                        }
-                    }
-                    .onEnded { _ in
-                        repeater?.cancel()
-                        repeater = nil
-                        Task { await action(false) }
-                    }
+                    .updating($pressed) { _, pressed, _ in pressed = true }
             )
+            .onChange(of: pressed) { _, pressed in
+                guard pressed else { return sender.stop() }
+                guard armed else { return }
+                sender.start(
+                    every: .milliseconds(200),
+                    repeat: { [action] in await action(true) },
+                    final: { [action] in await action(false) }
+                )
+            }
+            .onChange(of: armed) { _, armed in if !armed { sender.stop() } }
+            .onChange(of: stops) { sender.stop() }
+            .onDisappear { sender.stop() }
     }
 }

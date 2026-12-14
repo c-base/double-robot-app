@@ -54,13 +54,19 @@ struct RootView: View {
     private var overlays: some View {
         let settings = model.settings
         return ZStack {
-            VStack {
+            VStack(spacing: 12) {
                 StatusHUD(model: model)
                     .opacity(hudVisible ? 1 : 0)
                     .animation(.easeInOut(duration: 0.6), value: hudVisible)
+                // Not faded with the HUD: an E-STOP must be seen even while video is showing.
+                if let notice = model.emergencyStopNotice {
+                    EmergencyStopBanner(notice: notice)
+                        .transition(.opacity)
+                }
                 Spacer()
             }
             .padding(.top, 16)
+            .animation(.easeInOut(duration: 0.25), value: model.emergencyStopNotice)
 
             VStack {
                 Spacer()
@@ -116,6 +122,27 @@ struct RootView: View {
             guard !Task.isCancelled, model.media.presenterVideo != nil else { return }
             hudVisible = false
         }
+    }
+}
+
+/// Red banner shown for a few seconds after an E-STOP.
+private struct EmergencyStopBanner: View {
+    let notice: EmergencyStopNotice
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.octagon.fill")
+            Text("E-STOP").fontWeight(.heavy)
+            Text("by \(notice.by)").foregroundStyle(.white.opacity(0.85))
+        }
+        .font(.title2)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+        .background(.red, in: Capsule())
+        .shadow(radius: 8)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
     }
 }
 

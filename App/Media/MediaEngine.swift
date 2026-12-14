@@ -117,10 +117,10 @@ final class MediaEngine: MediaSignaling {
         do {
             try await session.setRemoteOffer(sdp)
             logger.debug("remote description set for \(client.rawValue, privacy: .public)")
-            guard peers[client] === session else { throw MediaError.offerFailed("replaced") }
+            guard peers[client] === session else { throw MediaError.offerFailed("replaced or closed") }
             session.attach(audio: localAudio, video: localVideo)
             let answer = try await session.answer()
-            guard peers[client] === session else { throw MediaError.offerFailed("replaced") }
+            guard peers[client] === session else { throw MediaError.offerFailed("replaced or closed") }
             session.applyVideoSenderParameters(maxBitrate: Self.maxBitrate, maxFramerate: Self.maxFramerate)
             logger.info("""
                 answered \(client.rawValue, privacy: .public): receives video \(session.receivesVideo), \
@@ -149,11 +149,7 @@ final class MediaEngine: MediaSignaling {
     }
 
     func clientDidLeave(_ client: ClientID) async {
-        guard let session = peers.removeValue(forKey: client) else { return }
-        session.close()
-        peerStates[client] = nil
-        updatePresenter()
-        updateCapture()
+        removePeer(client)
     }
 
     func driverDidChange(_ driver: ClientID?) async {
@@ -190,19 +186,33 @@ final class MediaEngine: MediaSignaling {
 
     private func peerStateChanged(_ client: ClientID, token: PeerToken, state: MediaPeerState) {
         guard let session = peers[client], session.token === token else { return }
+        logger.info("peer \(client.rawValue, privacy: .public): \(state.rawValue, privacy: .public)")
+        if state == .failed || state == .closed {
+            // A dead session no longer counts toward `maxPeers` (the hub excludes it too) and
+            // doesn't keep the capturer running; the browser can send a new offer.
+            removePeer(client)
+            return
+        }
         session.state = state
         peerStates[client] = state
-        logger.info("peer \(client.rawValue, privacy: .public): \(state.rawValue, privacy: .public)")
         updatePresenter()
     }
 
+    /// Closes and forgets the client's session, then re-picks the presenter and capture state.
+    private func removePeer(_ client: ClientID) {
+        guard let session = peers.removeValue(forKey: client) else { return }
+        session.close()
+        peerStates[client] = nil
+        updatePresenter()
+        updateCapture()
+    }
+
     private func updatePresenter() {
-        let usable = peers.values.filter { $0.state != .failed && $0.state != .closed }
         let presenter: PeerSession? =
-            if let driver, let session = usable.first(where: { $0.client == driver }) {
+            if let driver, let session = peers[driver] {
                 session
             } else {
-                usable.filter { $0.receivesVideo || $0.receivesAudio }.min { $0.createdAt < $1.createdAt }
+                peers.values.filter { $0.receivesVideo || $0.receivesAudio }.min { $0.createdAt < $1.createdAt }
             }
         for session in peers.values { session.setAudioEnabled(session === presenter) }
         if presenterID != presenter?.client { presenterID = presenter?.client }
