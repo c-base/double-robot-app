@@ -6,6 +6,19 @@ const OPEN_TIMEOUT_MS = 5000;
 const BACKOFF_BASE_MS = 500;
 const BACKOFF_CAP_MS = 5000;
 
+/** WebSocket close codes the robot's server uses (DoubleKit `HubCloseCode`). */
+export const CLOSE = {
+  GOING_AWAY: 1001,     // the robot app stopped its server (left the foreground)
+  TOO_BIG: 1009,        // we sent a message over the server's size limit
+  BAD_CODE: 4001,       // wrong access code (after `error bad_code`)
+  BAD_MESSAGE: 4002,    // first message wasn't a valid `join` (after `error bad_message`)
+  REPLACED: 4003,       // a newer connection with our clientKey took over (another tab)
+  TIMEOUT: 4004,        // the server heard nothing from us for too long
+};
+
+// After these the server doesn't want us back until the user acts.
+const NO_RECONNECT = new Set([CLOSE.BAD_CODE, CLOSE.REPLACED]);
+
 export function signalingURL(loc = location) {
   return `${loc.protocol === 'https:' ? 'wss' : 'ws'}://${loc.host}/ws`;
 }
@@ -17,7 +30,10 @@ export function signalingURL(loc = location) {
  *  - 'joined'              `welcome` received
  *  - 'closed'              the socket went away (always followed by 'waiting' or 'stopped')
  *  - 'waiting'             socket lost; info.retryInMs until the next attempt
- *  - 'stopped'             stop() was called; no more reconnects
+ *  - 'stopped'             stop() was called, or the server closed with a code in NO_RECONNECT;
+ *                          no more reconnects until start()
+ * 'closed', 'waiting' and 'stopped' carry info.closeCode / info.closeReason when the server
+ * closed the socket (absent when we closed it, or the socket was cut without a close frame).
  */
 export class Signaling {
   #url;
@@ -120,7 +136,13 @@ export class Signaling {
       }
     };
     ws.onerror = () => { /* onclose follows */ };
-    ws.onclose = () => { if (this.#ws === ws) this.#lost(); };
+    ws.onclose = (ev) => {
+      if (this.#ws !== ws) return;
+      // 1005/1006: no close frame (refused, cut, TLS failure); nothing to act on.
+      const close = ev.code === 1005 || ev.code === 1006 ? {} : { closeCode: ev.code, closeReason: ev.reason };
+      this.#logClose(close);
+      this.#lost(close);
+    };
   }
 
   #ping(ws) {
@@ -133,19 +155,36 @@ export class Signaling {
     this.send({ type: 'ping', t: performance.now() });
   }
 
-  #lost() {
-    this.#teardown();
+  #logClose({ closeCode: code, closeReason: reason }) {
+    if (code === undefined) return;
+    const why = reason ? ` (${reason})` : '';
+    switch (code) {
+      case CLOSE.BAD_MESSAGE: console.warn(`[signaling] server rejected our join, code ${code}${why}`); break;
+      case CLOSE.TOO_BIG: console.warn(`[signaling] server closed: message too big${why}`); break;
+      case CLOSE.TIMEOUT: console.warn(`[signaling] server timed us out${why}`); break;
+      default: console.info(`[signaling] server closed with ${code}${why}`); break;
+    }
+  }
+
+  #lost(close = {}) {
+    this.#teardown(close);
     if (!this.#want) return;
+    if (NO_RECONNECT.has(close.closeCode)) {
+      this.#want = false;
+      clearTimeout(this.#reconnectTimer);
+      this.#emitState('stopped', close);
+      return;
+    }
     const ceiling = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** this.#attempt);
     // Jitter: somewhere between half and all of the ceiling.
     const delay = Math.round(ceiling / 2 + Math.random() * ceiling / 2);
     this.#attempt = Math.min(this.#attempt + 1, 10);
-    this.#emitState('waiting', { retryInMs: delay });
+    this.#emitState('waiting', { ...close, retryInMs: delay });
     clearTimeout(this.#reconnectTimer);
     this.#reconnectTimer = setTimeout(() => { if (this.#want) this.#open(); }, delay);
   }
 
-  #teardown() {
+  #teardown(close = {}) {
     clearTimeout(this.#openTimer);
     clearInterval(this.#pingTimer);
     const ws = this.#ws;
@@ -154,7 +193,7 @@ export class Signaling {
       ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
       try { ws.close(); } catch { /* already closed */ }
       // Tell the owner the socket is gone even when we closed it ourselves.
-      this.#emitState('closed');
+      this.#emitState('closed', close);
     }
   }
 

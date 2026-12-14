@@ -69,6 +69,7 @@
     <div id="banner" class="banner" role="alert" hidden></div>
 
     <section id="controls" aria-label="Robot controls">
+      <p id="drive-hint" class="drive-hint" role="status" hidden></p>
       <div class="toolbar" role="toolbar" aria-label="Session">
         <button id="btn-control" class="pill-btn" type="button" hidden>Take control</button>
         <button id="btn-mic" class="icon-btn" type="button" aria-pressed="true" aria-label="Microphone"><svg><use href="#i-mic"/></svg></button>
@@ -96,6 +97,14 @@
     </section>
 
     <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+    <div id="notice-overlay" class="overlay dim" role="alertdialog" aria-modal="true" aria-labelledby="notice-title" aria-describedby="notice-text" hidden>
+      <div class="card">
+        <h1 id="notice-title">Opened elsewhere</h1>
+        <p class="sub" id="notice-text"></p>
+        <button id="btn-reconnect" class="primary" type="button">Reconnect</button>
+      </div>
+    </div>
 
     <div id="connect-overlay" class="overlay" role="dialog" aria-modal="true" aria-labelledby="connect-title">
       <form id="connect-form" class="card" autocomplete="off">

@@ -43,7 +43,9 @@ export function createControls({ els, send, onEStop, onBoostChange }) {
   const joy = { pointerId: null, throttle: 0, turn: 0 };
   let shiftHeld = false;
   let boostToggle = false;
-  let gate = { connected: false, driver: false, stalled: false };
+  // robot: the robot base is connected (status.robot.connected); the server refuses drive, pole
+  // and kickstand with `robot_disconnected` otherwise, so don't send them.
+  let gate = { connected: false, driver: false, robot: false, stalled: false };
   let focused = true;
   let visible = document.visibilityState !== 'hidden';
   let lastSentNonZero = false;
@@ -52,7 +54,7 @@ export function createControls({ els, send, onEStop, onBoostChange }) {
   let needsNeutral = false;
   let pole = { dir: null, timer: 0, source: null };
 
-  const canDrive = () => gate.connected && gate.driver && !gate.stalled && focused && visible;
+  const canDrive = () => gate.connected && gate.driver && gate.robot && !gate.stalled && focused && visible;
   const boosting = () => shiftHeld || boostToggle;
 
   function rawInput() {
@@ -83,8 +85,8 @@ export function createControls({ els, send, onEStop, onBoostChange }) {
       send({ type: 'drive', throttle: d.throttle, turn: d.turn });
       lastSentNonZero = true;
     } else if (lastSentNonZero) {
-      // After losing the driver role the server has already stopped the robot.
-      if (gate.connected && gate.driver) send({ type: 'drive', throttle: 0, turn: 0 });
+      // After losing the driver role or the robot the server has already stopped it.
+      if (gate.connected && gate.driver && gate.robot) send({ type: 'drive', throttle: 0, turn: 0 });
       lastSentNonZero = false;
     }
   }
@@ -132,7 +134,7 @@ export function createControls({ els, send, onEStop, onBoostChange }) {
     els.poleUp.classList.remove('held');
     els.poleDown.classList.remove('held');
     pole = { dir: null, timer: 0, source: null };
-    if (!silent && gate.connected && gate.driver) send({ type: 'pole', action: 'stop' });
+    if (!silent && gate.connected && gate.driver && gate.robot) send({ type: 'pole', action: 'stop' });
   }
 
   function bindHold(btn, dir) {
@@ -321,11 +323,11 @@ export function createControls({ els, send, onEStop, onBoostChange }) {
     const before = canDrive();
     gate = { ...gate, ...next };
     const after = canDrive();
-    const ctlEnabled = gate.connected && gate.driver;
+    const ctlEnabled = gate.connected && gate.driver && gate.robot;
     for (const b of [els.poleUp, els.poleDown, els.park, els.stand]) b.disabled = !ctlEnabled;
     els.joystick.classList.toggle('disabled', !ctlEnabled);
     els.joystick.setAttribute('aria-disabled', String(!ctlEnabled));
-    els.estop.disabled = !gate.connected;
+    els.estop.disabled = !gate.connected;   // E-STOP works in every role and robot state
     if (before && !after) {
       // Lost the right to drive (role change, socket loss, stall): stop now.
       halt({ clearInputs: !gate.connected || !gate.driver });

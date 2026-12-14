@@ -19,6 +19,11 @@ export function getElements() {
     connectInsecure: $('connect-insecure'),
     connectError: $('connect-error'),
     connectBtn: $('btn-connect'),
+    notice: $('notice-overlay'),
+    noticeTitle: $('notice-title'),
+    noticeText: $('notice-text'),
+    btnReconnect: $('btn-reconnect'),
+    driveHint: $('drive-hint'),
     inName: $('in-name'),
     inCode: $('in-code'),
     inSendCam: $('in-send-cam'),
@@ -49,7 +54,11 @@ export function getElements() {
   };
 }
 
-const pct = (v) => (typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v * 100)}%` : '–');
+const known = (v) => typeof v === 'number' && Number.isFinite(v);
+const pct = (v) => (known(v) ? `${Math.round(v * 100)}%` : '–');
+
+const TOAST_DEDUPE_MS = 3000;
+const LOCAL_PAD_ID = 'local-ipad';
 
 const KICKSTAND_TEXT = {
   deployed: 'Parked',
@@ -79,24 +88,61 @@ export function httpsURL(code) {
   return `https://${location.hostname}:8443${location.pathname}${hash}`;
 }
 
-export function createUI(els) {
-  const recentToasts = new Map();
+/** The server certificate (DER), served by the plain HTTP listener. */
+export function certURL() {
+  return location.protocol === 'http:' ? `${location.origin}/cert` : `http://${location.hostname}:8080/cert`;
+}
 
-  function toast(text, kind = 'info', ms = 3500) {
+const link = (href, text) => Object.assign(document.createElement('a'), { href, textContent: text });
+const text = (t) => document.createTextNode(t);
+
+/** "Open https://host:8443/ … or install the certificate": shared by the overlay and the banner. */
+function secureLinks(code) {
+  const url = httpsURL(code);
+  return [
+    text('For two-way video open '),
+    link(url, url.split('#')[0]),
+    text(' and accept the certificate warning. If that page won\'t connect (iPhone/iPad), '),
+    link(certURL(), 'install the robot\'s certificate'),
+    text(' and trust it first.'),
+  ];
+}
+
+export function createUI(els) {
+  const recentToasts = new Map();   // text → { at, el, timer }
+
+  function scheduleOut(entry, ms) {
+    clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+      entry.el.classList.add('out');
+      setTimeout(() => entry.el.remove(), 350);
+    }, ms);
+  }
+
+  function toast(message, kind = 'info', ms = 3500) {
     const now = performance.now();
-    // Collapse repeats (e.g. not_driver from a burst of messages).
-    if (now - (recentToasts.get(text) ?? -1e9) < 2500) return;
-    recentToasts.set(text, now);
+    const prev = recentToasts.get(message);
+    // Identical messages within 3 s (e.g. robot_disconnected, which the server repeats up to
+    // once a second) don't stack: the one on screen just stays up longer.
+    if (prev && now - prev.at < TOAST_DEDUPE_MS) {
+      if (prev.el.isConnected && !prev.el.classList.contains('out')) {
+        prev.at = now;
+        scheduleOut(prev, ms);
+      }
+      return;
+    }
+    if (recentToasts.size > 50) {
+      for (const [k, v] of recentToasts) if (now - v.at >= TOAST_DEDUPE_MS) recentToasts.delete(k);
+    }
     const el = document.createElement('div');
     el.className = 'toast';
     el.dataset.kind = kind;
-    el.textContent = text;
+    el.textContent = message;
     els.toasts.append(el);
     while (els.toasts.children.length > 4) els.toasts.firstChild.remove();
-    setTimeout(() => {
-      el.classList.add('out');
-      setTimeout(() => el.remove(), 350);
-    }, ms);
+    const entry = { at: now, el, timer: 0 };
+    recentToasts.set(message, entry);
+    scheduleOut(entry, ms);
   }
 
   function renderConnection(s) {
@@ -109,8 +155,10 @@ export function createUI(els) {
       waiting: [`Reconnecting${s.retryInMs ? ` in ${Math.ceil(s.retryInMs / 1000)} s` : '…'}`, 'warn'],
       stopped: ['Disconnected', 'bad'],
     };
-    const [text, tone] = map[s.conn] ?? ['–', ''];
-    chip(els.st.conn, text, tone);
+    let [label, tone] = map[s.conn] ?? ['–', ''];
+    if (s.conn !== 'joined' && s.serverStopped) label = 'Robot app stopped';
+    if (s.conn === 'stopped' && s.replaced) label = 'Opened elsewhere';
+    chip(els.st.conn, label, tone);
   }
 
   function renderStatus(s) {
@@ -131,12 +179,16 @@ export function createUI(els) {
     chip(els.st.kick, robot ? (KICKSTAND_TEXT[robot.kickstand] ?? KICKSTAND_TEXT.unknown) : '–');
     chip(els.st.pole, pct(robot?.poleHeight));
 
+    // iPad battery is null when unknown (simulator, monitoring off): show only what's known,
+    // and hide the chip when that's nothing.
+    const hot = ipad?.thermal && ipad.thermal !== 'nominal' ? ipad.thermal : '';
+    els.st.ipad.hidden = !!ipad && !known(ipad.battery) && !hot;
     if (!ipad) chip(els.st.ipad, '–');
     else {
-      const thermal = ipad.thermal && ipad.thermal !== 'nominal' ? ` · ${ipad.thermal}` : '';
-      chip(els.st.ipad, `${pct(ipad.battery)}${thermal}`, THERMAL_TONE[ipad.thermal] ?? '',
-        `iPad battery ${pct(ipad.battery)}, thermal ${ipad.thermal ?? 'unknown'}`);
-      els.st.ipad.querySelector('.bolt').hidden = !ipad.charging;
+      const label = [known(ipad.battery) && pct(ipad.battery), hot].filter(Boolean).join(' · ');
+      chip(els.st.ipad, label || '–', THERMAL_TONE[ipad.thermal] ?? '',
+        `iPad battery ${known(ipad.battery) ? pct(ipad.battery) : 'unknown'}, thermal ${ipad.thermal ?? 'unknown'}`);
+      els.st.ipad.querySelector('.bolt').hidden = !ipad.charging || !known(ipad.battery);
     }
 
     if (s.rtt == null || s.conn !== 'joined') chip(els.st.rtt, '–');
@@ -155,7 +207,8 @@ export function createUI(els) {
     els.st.role.hidden = !role;
     if (role) {
       els.st.role.dataset.role = role;
-      const otherDriver = role === 'viewer' && s.driverId ? ` · ${s.driverName || 'someone'} driving` : '';
+      const who = s.driverId === LOCAL_PAD_ID ? 'iPad' : (s.driverName || 'someone');
+      const otherDriver = role === 'viewer' && s.driverId ? ` · ${who} driving` : '';
       els.st.role.textContent = role === 'driver' ? 'Driver' : `Viewer${otherDriver}`;
     }
     els.btnControl.hidden = !joined;
@@ -204,7 +257,12 @@ export function createUI(els) {
   function renderVideo(s) {
     let title = '';
     let detail = '';
-    if (s.conn === 'joined' || s.conn === 'waiting' || s.conn === 'closed') {
+    if (s.conn === 'stopped' && s.replaced) {
+      title = 'Opened elsewhere';
+    } else if (s.joinedOnce && s.serverStopped && s.conn !== 'joined') {
+      title = 'Robot app stopped';
+      detail = 'Reconnecting when it\'s open again…';
+    } else if (s.conn === 'joined' || s.conn === 'waiting' || s.conn === 'closed') {
       switch (s.media) {
         case 'negotiating':
         case 'connecting':
@@ -246,20 +304,54 @@ export function createUI(els) {
   }
 
   function renderBanner(s) {
-    if (s.insecureReason && s.joinedOnce) {
+    // An HTTPS page that never got through: likely a clicked-through certificate that the
+    // browser still refuses for WebSockets (iOS Safari does this).
+    const secureStuck = location.protocol === 'https:' && !s.joinedOnce && !s.showConnect
+      && s.failedAttempts >= 2 && s.conn !== 'joined' && s.conn !== 'stopped';
+    if (secureStuck) {
+      const plain = `http://${location.hostname}:8080/`;
       els.banner.hidden = false;
       els.banner.replaceChildren(
-        document.createTextNode(`${s.insecureReason} `),
+        text('Can\'t reach the robot over the secure connection. If you clicked through a certificate warning, '),
+        link(certURL(), 'install the robot\'s certificate'),
+        text(' and trust it (iPhone/iPad: Settings › General › About › Certificate Trust Settings), or open '),
+        link(plain, plain),
+        text(' to watch and drive without sending your camera.'),
       );
-      if (!window.isSecureContext) {
-        const a = document.createElement('a');
-        a.href = httpsURL(s.code);
-        a.textContent = `Open ${a.href.split('#')[0]}`;
-        els.banner.append(a, document.createTextNode(' (accept the certificate warning).'));
-      }
+    } else if (s.insecureReason && s.joinedOnce) {
+      els.banner.hidden = false;
+      els.banner.replaceChildren(text(`${s.insecureReason} `));
+      if (!window.isSecureContext) els.banner.append(...secureLinks(s.code));
     } else {
       els.banner.hidden = true;
     }
+  }
+
+  function renderDriveHint(s) {
+    const robot = s.status?.robot;
+    let hint = '';
+    let tone = '';
+    if (s.conn === 'joined' && robot) {
+      if (!robot.connected) {
+        hint = 'Robot offline: driving is unavailable';
+        tone = 'bad';
+      } else if (s.role === 'driver' && robot.kickstand === 'deployed') {
+        hint = 'Parked: press Stand to drive';
+      }
+    }
+    els.driveHint.hidden = !hint;
+    if (els.driveHint.textContent !== hint) els.driveHint.textContent = hint;
+    if (tone) els.driveHint.dataset.tone = tone;
+    else delete els.driveHint.dataset.tone;
+  }
+
+  function renderNotice(s) {
+    const show = s.replaced && s.conn === 'stopped' && !s.showConnect;
+    els.notice.hidden = !show;
+    if (!show) return;
+    els.noticeTitle.textContent = 'Opened elsewhere';
+    els.noticeText.textContent = 'This robot was opened in another tab or window, so this one was disconnected. '
+      + 'Reconnect here to continue in this tab (the other one will disconnect).';
   }
 
   function renderOverlay(s) {
@@ -272,11 +364,9 @@ export function createUI(els) {
     const insecure = !window.isSecureContext;
     els.connectInsecure.hidden = !insecure;
     if (insecure) {
-      const url = httpsURL(s.code);
       els.connectInsecure.replaceChildren(
-        document.createTextNode('Not secure: your camera and mic can\'t be sent from this page. You can still watch, listen and drive. For two-way video open '),
-        Object.assign(document.createElement('a'), { href: url, textContent: url.split('#')[0] }),
-        document.createTextNode(' and accept the certificate warning.'),
+        text('Not secure: your camera and mic can\'t be sent from this page. You can still watch, listen and drive. '),
+        ...secureLinks(s.code),
       );
       els.inSendCam.closest('fieldset').hidden = true;
     }
@@ -289,6 +379,8 @@ export function createUI(els) {
     renderMediaButtons(s);
     renderVideo(s);
     renderBanner(s);
+    renderDriveHint(s);
+    renderNotice(s);
     renderOverlay(s);
   }
 

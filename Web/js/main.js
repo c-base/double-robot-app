@@ -1,6 +1,6 @@
 // Boot, the single app state, and wiring between signaling, WebRTC, controls and rendering.
 
-import { Signaling, signalingURL } from './signaling.js';
+import { Signaling, signalingURL, CLOSE } from './signaling.js';
 import { RtcSession, acquireLocalMedia, canCaptureMedia } from './rtc.js';
 import { createControls, NORMAL_SCALE } from './controls.js';
 import { createUI, createStallDetector, getElements } from './ui.js';
@@ -32,6 +32,25 @@ function loadClientKey() {
   return key;
 }
 
+// "Duplicate tab" and links opened from this page copy sessionStorage, and two live tabs with
+// one clientKey keep replacing each other on the server (close 4003). A new tab asks whether
+// its key is taken; an older tab that owns it answers, and the new tab picks a fresh key.
+function guardClientKey() {
+  let channel;
+  try { channel = new BroadcastChannel('double.clientKey'); } catch { return; }
+  channel.onmessage = ({ data }) => {
+    if (data?.key !== state.clientKey) return;
+    if (data.type === 'hello') {
+      channel.postMessage({ type: 'taken', key: data.key });
+    } else if (data.type === 'taken' && !state.joinedOnce && state.conn === 'idle') {
+      const key = randomKey();
+      store.set('sessionStorage', 'double.clientKey', key);
+      state.clientKey = key;
+    }
+  };
+  channel.postMessage({ type: 'hello', key: state.clientKey });
+}
+
 // `#code=1234` from the QR code wins over the stored one; strip it from the address bar.
 function loadCode() {
   const m = /(?:^#|&)code=([^&]*)/.exec(location.hash);
@@ -50,6 +69,9 @@ const state = {
   // signaling
   conn: 'idle',            // idle | connecting | open | joined | closed | waiting | stopped
   retryInMs: 0,
+  failedAttempts: 0,       // reconnect attempts since the last welcome
+  serverStopped: false,    // closed with 1001 (robot app stopped) and not back yet
+  replaced: false,         // closed with 4003: this clientKey connected from somewhere else
   joinedOnce: false,
   clientId: null,
   role: null,              // 'driver' | 'viewer'
@@ -98,6 +120,7 @@ function update(patch) {
       controls?.setGate({
         connected: state.conn === 'joined',
         driver: state.role === 'driver',
+        robot: state.status?.robot?.connected === true,
         stalled: state.videoStalled,
       });
     } catch (err) {
@@ -164,7 +187,15 @@ const sig = new Signaling({
   onState(s, info) {
     if (s === 'joined') return;            // handled by `welcome`
     if (s === 'closed') rtc.close();
-    update({ conn: s, retryInMs: info.retryInMs ?? 0, rtt: s === 'closed' ? null : state.rtt });
+    const patch = { conn: s, retryInMs: info.retryInMs ?? 0, rtt: s === 'closed' ? null : state.rtt };
+    if (s === 'waiting') patch.failedAttempts = state.failedAttempts + 1;
+    // Sticky until the next welcome: later attempts fail without a close code while it's down.
+    if (info.closeCode === CLOSE.GOING_AWAY) patch.serverStopped = true;
+    update(patch);
+    if (s === 'stopped') {
+      if (info.closeCode === CLOSE.BAD_CODE) promptForCode();
+      else if (info.closeCode === CLOSE.REPLACED) onReplaced();
+    }
   },
   onRtt(ms) { update({ rtt: ms }); },
 });
@@ -185,9 +216,13 @@ function handleMessage(m) {
   switch (m.type) {
     case 'welcome': {
       const wasJoined = state.joinedOnce;
+      const wasDriver = state.role === 'driver';
       update({
         conn: 'joined',
         retryInMs: 0,
+        failedAttempts: 0,
+        serverStopped: false,
+        replaced: false,
         joinedOnce: true,
         clientId: m.clientId ?? null,
         role: m.role === 'driver' ? 'driver' : 'viewer',
@@ -200,6 +235,10 @@ function handleMessage(m) {
       if (!wasJoined) {
         ui.toast(m.role === 'driver' ? 'You are driving.' : 'Watching. Use "Take control" to drive.',
           m.role === 'driver' ? 'good' : 'info');
+      } else if (wasDriver && m.role === 'driver') {
+        ui.toast('Reconnected. You are still driving.', 'good');
+      } else if (wasDriver) {
+        ui.toast('Reconnected as a viewer: control was not kept.', 'warn', 5000);
       }
       rtc.resetSignaling(m.iceServers);
       rtc.start(state.localStream).catch((err) => console.error('[main] rtc start failed', err));
@@ -225,10 +264,13 @@ function handleMessage(m) {
   }
 }
 
+// The iPad's own debug pad drives as client "local-ipad" (DoubleKit `ClientID.localPad`).
+const LOCAL_PAD_ID = 'local-ipad';
+
 function handleRole(m) {
   const prev = state.role;
   const role = m.role === 'driver' ? 'driver' : 'viewer';
-  const who = m.driverName || 'Someone';
+  const who = m.driverId === LOCAL_PAD_ID ? 'The iPad' : (m.driverName || 'Someone');
   update({
     role,
     driverId: m.driverId ?? null,
@@ -244,6 +286,8 @@ function handleRole(m) {
   } else if (role === 'viewer') {
     if (m.reason === 'left') ui.toast('The driver left. Use "Take control" to drive.');
     else if (m.reason === 'released') ui.toast('The driver released control.');
+    else if (m.reason === 'reclaimed') ui.toast(`${who} reconnected and is driving again.`);
+    else if (m.driverId === LOCAL_PAD_ID) ui.toast('The iPad took control.', 'warn');
     else if (m.driverId) ui.toast(`${who} is driving now.`);
   }
 }
@@ -255,24 +299,41 @@ const ERROR_TEXT = {
   bad_message: 'The robot rejected a message.',
 };
 
+const ERROR_KIND = { robot_disconnected: 'warn', not_driver: 'warn' };
+
+// The server sends `error bad_code` and then closes with 4001. Either one brings up the prompt;
+// stopping signaling on the error detaches the socket, so the 4001 close isn't seen twice, and
+// the prompt is idempotent in case only the close arrives.
+function promptForCode() {
+  sig.stop();
+  rtc.close();
+  const already = state.showConnect && state.connectError;
+  update({
+    showConnect: true,
+    connectBusy: false,
+    connectError: state.code
+      ? 'Wrong access code. Check the code on the robot\'s screen.'
+      : 'This robot needs an access code. It is shown on the robot\'s screen.',
+  });
+  if (!already) queueMicrotask(() => { els.inCode.focus(); els.inCode.select(); });
+}
+
+// Close 4003: the same clientKey joined from another tab or window. Don't fight it; wait for
+// the user to press Reconnect (which in turn replaces the other one).
+function onReplaced() {
+  rtc.close();
+  update({ replaced: true });
+}
+
 function handleError(m) {
   if (m.code === 'bad_code') {
-    sig.stop();
-    rtc.close();
-    update({
-      showConnect: true,
-      connectBusy: false,
-      connectError: state.code
-        ? 'Wrong access code. Check the code on the robot\'s screen.'
-        : 'This robot needs an access code. It is shown on the robot\'s screen.',
-    });
-    queueMicrotask(() => { els.inCode.focus(); els.inCode.select(); });
+    promptForCode();
     return;
   }
   if (rtc.handleError(m.code)) return;
   const text = ERROR_TEXT[m.code] ?? (m.message || `Error: ${m.code}`);
   if (m.code === 'bad_message') console.warn('[main] bad_message', m.message);
-  ui.toast(text, m.code === 'robot_disconnected' ? 'warn' : 'error');
+  ui.toast(text, ERROR_KIND[m.code] ?? 'error');
 }
 
 // ---------- Local media ----------
@@ -353,7 +414,13 @@ async function onConnect(e) {
     update({ insecureReason });
   }
 
-  update({ showConnect: false, connectBusy: false });
+  update({ showConnect: false, connectBusy: false, failedAttempts: 0, serverStopped: false });
+  requestWakeLock();
+  sig.start();
+}
+
+function onReconnect() {
+  update({ replaced: false, failedAttempts: 0, serverStopped: false });
   requestWakeLock();
   sig.start();
 }
@@ -384,6 +451,8 @@ function wire() {
       update({ connectBusy: false, connectError: 'Could not connect.' });
     });
   });
+
+  els.btnReconnect.addEventListener('click', onReconnect);
 
   els.btnControl.addEventListener('click', () => {
     if (state.role === 'driver') {
@@ -454,6 +523,7 @@ window.addEventListener('unhandledrejection', (e) => {
   e.preventDefault();
 });
 
+guardClientKey();
 wire();
 update({});
 

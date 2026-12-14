@@ -288,6 +288,23 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 }
 .estop:active, .estop.flash { transform: scale(0.95); background: #8f130c; }
 
+/* "Robot offline" / "Parked" above the controls. */
+.drive-hint {
+  position: absolute; left: 50%; bottom: 100%;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  font-size: 13px; font-weight: 600;
+  white-space: nowrap;
+}
+#controls > .drive-hint { pointer-events: none; }
+.drive-hint[data-tone="bad"] { border-color: rgba(255, 59, 48, 0.7); color: #ffb3ad; }
+
 /* ---------- Toasts ---------- */
 
 .toasts {
@@ -325,6 +342,11 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   background: radial-gradient(ellipse at top, #1b2233, #050608 70%);
   z-index: 30;
   overflow: auto;
+}
+.overlay.dim {
+  background: rgba(0, 0, 0, 0.6);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
 }
 .card {
   width: min(100%, 400px);
@@ -386,6 +408,12 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   }
   #st-conn[data-tone="good"] { padding: 0 9px; }
   #self-view { top: auto; bottom: calc(var(--safe-b) + 250px); width: 96px; }
+  /* Left of the self-view, which sits bottom-right just above the toolbar. */
+  .drive-hint {
+    left: calc(var(--safe-l) + 12px); transform: none;
+    max-width: calc(100% - var(--safe-l) - var(--safe-r) - 136px);
+    white-space: normal;
+  }
 }
 
 @media (max-width: 360px) {
