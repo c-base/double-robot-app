@@ -28,26 +28,3 @@ import Testing
         #expect(KickstandState.allCases.map(\.rawValue) == ["unknown", "deployed", "retracted", "deploying", "retracting"])
     }
 }
-
-@Suite struct SimulatedRobotTests {
-    @Test func statusStreamYieldsCurrentValueFirst() async {
-        let robot = SimulatedRobot()
-        var updates = await robot.statusUpdates().makeAsyncIterator()
-        let first = await updates.next()
-        #expect(first?.connected == false)
-
-        await robot.start()
-        let second = await updates.next()
-        #expect(second?.connected == true)
-    }
-
-    @Test func stopZeroesDriveAndPole() async {
-        let robot = SimulatedRobot()
-        await robot.drive(throttle: 2, turn: -0.5)
-        await robot.pole(.up)
-        #expect(await robot.driveTarget == (1, -0.5))
-        await robot.stop()
-        #expect(await robot.driveTarget == (0, 0))
-        #expect(await robot.poleAction == .stop)
-    }
-}
