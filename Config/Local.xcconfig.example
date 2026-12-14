@@ -1,0 +1,4 @@
+// Copy to Config/Local.xcconfig (git-ignored) for device builds.
+// Team ID: `security find-identity -v -p codesigning` or developer.apple.com → Membership.
+DEVELOPMENT_TEAM = XXXXXXXXXX
+BUNDLE_ID_PREFIX = com.yourname

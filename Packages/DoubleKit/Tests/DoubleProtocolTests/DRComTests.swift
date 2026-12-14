@@ -1,0 +1,56 @@
+import Testing
+@testable import DoubleProtocol
+
+/// Vectors from the hardware capture in c-base/double-robot-rs (see docs/research/double-protocol.md).
+@Suite struct DRComTests {
+    @Test func encodesStatusRequest() {
+        #expect(DRPacket(ack: .fireAndForget, command: 0x1f).encoded()
+            == [0x00, 0x00, 0x01, 0x00, 0x01, 0x06, 0x01, 0x01, 0x01, 0x1f, 0x01, 0x26])
+    }
+
+    @Test func encodesVersionRequest() {
+        #expect(DRPacket(ack: .request, command: 0x25).encoded()
+            == [0x00, 0x00, 0x01, 0x00, 0x01, 0x06, 0x01, 0x02, 0x01, 0x25, 0x01, 0x2d])
+    }
+
+    @Test func decodesHardwareCapture() throws {
+        let rx: [UInt8] = [
+            0x00, 0x00, 0x01, 0x00, 0x01, 0x07, 0x01, 0x03, 0x01, 0x25, 0x01, 0x2d, 0x01, 0x5c,
+            0x00, 0x00, 0x01, 0x00, 0x01, 0x12, 0x01, 0x02, 0x01, 0x26, 0x01, 0x04, 0x01, 0x16, 0x01, 0x03,
+            0x01, 0x31, 0x01, 0x30, 0x01, 0x2d, 0x01, 0x30, 0x01, 0x30, 0x01, 0x34, 0x01, 0x39, 0x01, 0x38,
+            0x01, 0x32, 0x01, 0x1c,
+            0x00, 0x00, 0x01, 0x00, 0x01, 0x15, 0x01, 0x02, 0x01, 0x20, 0x01, 0x18, 0x01, 0x00, 0x01, 0x01,
+            0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00,
+            0x01, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x00, 0x01, 0x53,
+        ]
+        var whole = DRDecoder()
+        let ps = whole.push(rx)
+        try #require(ps.count == 3)
+        #expect(ps[0] == DRPacket(ack: .ack, command: 0x25, data: [0x2d]))
+        #expect(ps[1].command == 0x26 && ps[1].data[1] == 22)
+        #expect(String(decoding: ps[1].data[3...], as: UTF8.self) == "10-004982")
+        #expect(ps[2].command == 0x20 && ps[2].data[0] == 24)
+
+        // Same stream split at every possible point, including mid-pair.
+        for split in 1..<rx.count {
+            var d = DRDecoder()
+            let chunked = d.push(rx[..<split]) + d.push(rx[split...])
+            #expect(chunked == ps, "split at \(split)")
+        }
+    }
+
+    @Test func ackReplyEchoesChecksum() {
+        let version = DRPacket(ack: .request, command: 0x25)
+        #expect(version.ackReply() == DRPacket(ack: .ack, command: 0x25, data: [0x2d]))
+    }
+
+    @Test func axisBytes() {
+        #expect(axisByte(0) == 127)
+        #expect(axisByte(0.5) == 190)
+        #expect(axisByte(-0.5) == 63)
+        #expect(axisByte(1) == 254)
+        #expect(axisByte(-1) == 1)
+        #expect(axisByte(.nan) == 127)
+        #expect(axisByte(5) == 254)
+    }
+}

@@ -1,0 +1,6 @@
+// Shared build settings. Put your signing team and bundle prefix in Config/Local.xcconfig
+// (git-ignored; copy Local.xcconfig.example). Simulator builds don't need either.
+BUNDLE_ID_PREFIX = com.example
+DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Automatic
+#include? "Local.xcconfig"
