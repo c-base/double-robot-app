@@ -3,11 +3,123 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="dark">
   <title>Double Robot</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="js/main.js"></script>
 </head>
 <body>
-  <!-- Placeholder. TODO(web agent): video, overlays, controls (see architecture plan, decision 4). -->
-  <h1>Double Robot</h1>
-  <p>Web UI not implemented yet.</p>
+  <!-- Icon sprite. Stroke icons, 24x24 grid. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M8 22h8"/></symbol>
+      <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M2 2l20 20M9 9v2a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.9-.7M17 16.9A7 7 0 0 1 5 11v-1M19 10v1a7 7 0 0 1-.1 1.2M12 18v4M8 22h8"/></symbol>
+      <symbol id="i-cam" viewBox="0 0 24 24"><path d="M23 7l-7 5 7 5z"/><rect x="1" y="5" width="15" height="14" rx="2"/></symbol>
+      <symbol id="i-cam-off" viewBox="0 0 24 24"><path d="M2 2l20 20M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m5 0h4a2 2 0 0 1 2 2v3.3l1 1L23 7v10"/></symbol>
+      <symbol id="i-vol" viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></symbol>
+      <symbol id="i-vol-off" viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4z"/><path d="M23 9l-6 6M17 9l6 6"/></symbol>
+      <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
+      <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/></symbol>
+      <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M19 12l-7 7-7-7"/></symbol>
+      <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9z"/></symbol>
+      <symbol id="i-battery" viewBox="0 0 24 24"><rect x="1" y="6" width="18" height="12" rx="2"/><path d="M23 13v-2"/></symbol>
+      <symbol id="i-robot" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="7" rx="1.5"/><path d="M12 9v10M8 22h8M9 19h6"/></symbol>
+      <symbol id="i-pole" viewBox="0 0 24 24"><path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/></symbol>
+      <symbol id="i-stand" viewBox="0 0 24 24"><path d="M6 20l6-16 6 16M4 20h16"/></symbol>
+      <symbol id="i-tablet" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M11 18h2"/></symbol>
+      <symbol id="i-signal" viewBox="0 0 24 24"><path d="M2 20h.01M7 20v-4M12 20v-8M17 20V8M22 4v16"/></symbol>
+      <symbol id="i-users" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></symbol>
+      <symbol id="i-wheel" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="2"/><path d="M12 14v8M10 12H2.5M14 12h7.5"/></symbol>
+      <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M12 14l4-4M3.3 19a10 10 0 1 1 17.4 0"/></symbol>
+    </defs>
+  </svg>
+
+  <div id="app">
+    <main id="stage" aria-label="Robot camera">
+      <video id="remote-video" playsinline autoplay aria-label="Robot camera"></video>
+      <div id="video-msg" class="center-msg" hidden>
+        <p id="video-msg-title"></p>
+        <p id="video-msg-detail" class="sub"></p>
+      </div>
+      <button id="tap-to-play" class="pill-btn center-btn" type="button" hidden>Tap to start video</button>
+      <div id="stall" class="stall" role="alert" hidden>
+        <strong>VIDEO STALLED</strong>
+        <span>Driving paused until video resumes. Release the controls to continue.</span>
+      </div>
+    </main>
+
+    <video id="self-view" muted playsinline autoplay aria-label="Your camera (mirrored)" hidden></video>
+
+    <header id="statusbar" aria-label="Status">
+      <div class="chips" role="list">
+        <span class="chip" id="st-conn" role="listitem" title="Connection to the robot's iPad"><span class="dot"></span><span class="v">Offline</span></span>
+        <span class="chip role-badge" id="st-role" role="listitem" hidden></span>
+        <span class="chip" id="st-robot" role="listitem" title="Robot base"><svg class="ic"><use href="#i-robot"/></svg><span class="v">–</span></span>
+        <span class="chip" id="st-battery" role="listitem" title="Robot battery"><svg class="ic"><use href="#i-battery"/></svg><span class="v">–</span><svg class="ic bolt" hidden><use href="#i-bolt"/></svg></span>
+        <span class="chip" id="st-kick" role="listitem" title="Kickstand"><svg class="ic"><use href="#i-stand"/></svg><span class="v">–</span></span>
+        <span class="chip" id="st-pole" role="listitem" title="Pole height"><svg class="ic"><use href="#i-pole"/></svg><span class="v">–</span></span>
+        <span class="chip" id="st-ipad" role="listitem" title="iPad battery and temperature"><svg class="ic"><use href="#i-tablet"/></svg><span class="v">–</span><svg class="ic bolt" hidden><use href="#i-bolt"/></svg></span>
+        <span class="chip" id="st-rtt" role="listitem" title="Round-trip time to the robot"><svg class="ic"><use href="#i-signal"/></svg><span class="v">–</span></span>
+        <span class="chip" id="st-clients" role="listitem" title="Connected browsers"><svg class="ic"><use href="#i-users"/></svg><span class="v">–</span></span>
+      </div>
+    </header>
+
+    <div id="banner" class="banner" role="alert" hidden></div>
+
+    <section id="controls" aria-label="Robot controls">
+      <div class="toolbar" role="toolbar" aria-label="Session">
+        <button id="btn-control" class="pill-btn" type="button" hidden>Take control</button>
+        <button id="btn-mic" class="icon-btn" type="button" aria-pressed="true" aria-label="Microphone"><svg><use href="#i-mic"/></svg></button>
+        <button id="btn-cam" class="icon-btn" type="button" aria-pressed="true" aria-label="Camera"><svg><use href="#i-cam"/></svg></button>
+        <button id="btn-sound" class="icon-btn" type="button" aria-pressed="true" aria-label="Robot sound"><svg><use href="#i-vol"/></svg></button>
+        <button id="btn-boost" class="icon-btn" type="button" aria-pressed="false" aria-label="Boost speed (or hold Shift)" title="Boost (hold Shift)"><svg><use href="#i-gauge"/></svg></button>
+        <button id="btn-fullscreen" class="icon-btn" type="button" aria-label="Full screen"><svg><use href="#i-expand"/></svg></button>
+      </div>
+
+      <div id="joystick" class="joystick drive-ctl" role="slider" tabindex="-1"
+           aria-label="Drive joystick. Keyboard: W A S D or arrow keys, Shift to boost"
+           aria-valuetext="stopped">
+        <div class="knob"></div>
+      </div>
+
+      <div class="actions">
+        <div class="pad">
+          <button id="btn-pole-up" class="act-btn drive-ctl" type="button" aria-label="Raise pole (hold, or R key)" title="Raise pole (R)"><svg><use href="#i-up"/></svg><span>Pole</span></button>
+          <button id="btn-pole-down" class="act-btn drive-ctl" type="button" aria-label="Lower pole (hold, or F key)" title="Lower pole (F)"><svg><use href="#i-down"/></svg><span>Pole</span></button>
+          <button id="btn-park" class="act-btn drive-ctl" type="button" aria-label="Park: deploy kickstand (2 key)" title="Park (2)"><span>Park</span></button>
+          <button id="btn-stand" class="act-btn drive-ctl" type="button" aria-label="Stand: retract kickstand (1 key)" title="Stand (1)"><span>Stand</span></button>
+        </div>
+        <button id="btn-estop" class="estop" type="button" aria-label="Emergency stop (Space)" title="Emergency stop (Space)">STOP</button>
+      </div>
+    </section>
+
+    <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+    <div id="connect-overlay" class="overlay" role="dialog" aria-modal="true" aria-labelledby="connect-title">
+      <form id="connect-form" class="card" autocomplete="off">
+        <h1 id="connect-title">Double Robot</h1>
+        <p class="sub" id="connect-sub">Connect to drive the robot and talk through it.</p>
+        <p class="warn" id="connect-insecure" hidden></p>
+        <p class="error" id="connect-error" role="alert" hidden></p>
+        <label class="field">
+          <span>Your name <em>(optional)</em></span>
+          <input id="in-name" name="name" type="text" maxlength="40" autocomplete="nickname" enterkeyhint="go">
+        </label>
+        <label class="field">
+          <span>Access code</span>
+          <input id="in-code" name="code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="12" enterkeyhint="go">
+        </label>
+        <fieldset class="checks">
+          <legend class="visually-hidden">Send to the robot</legend>
+          <label><input id="in-send-cam" type="checkbox" checked> Send my camera</label>
+          <label><input id="in-send-mic" type="checkbox" checked> Send my microphone</label>
+        </fieldset>
+        <button id="btn-connect" class="primary" type="submit">Connect</button>
+        <p class="hint">Keys: W A S D / arrows drive, Shift boost, Space stop, R / F pole, 1 stand, 2 park.</p>
+      </form>
+    </div>
+  </div>
 </body>
 </html>

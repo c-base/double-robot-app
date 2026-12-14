@@ -1,0 +1,461 @@
+// Boot, the single app state, and wiring between signaling, WebRTC, controls and rendering.
+
+import { Signaling, signalingURL } from './signaling.js';
+import { RtcSession, acquireLocalMedia, canCaptureMedia } from './rtc.js';
+import { createControls, NORMAL_SCALE } from './controls.js';
+import { createUI, createStallDetector, getElements } from './ui.js';
+
+// ---------- Storage (may throw in locked-down browsers) ----------
+
+const store = {
+  get(area, key) { try { return globalThis[area].getItem(key); } catch { return null; } },
+  set(area, key, value) { try { globalThis[area].setItem(key, value); } catch { /* ignore */ } },
+};
+
+function randomKey() {
+  if (globalThis.crypto?.randomUUID) {
+    try { return crypto.randomUUID(); } catch { /* insecure context */ }
+  }
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Per tab (sessionStorage), so two tabs are two clients, while a reload of the same tab keeps
+// its key and can reclaim the driver role within the server's grace period (decision 1).
+function loadClientKey() {
+  let key = store.get('sessionStorage', 'double.clientKey');
+  if (!key) {
+    key = randomKey();
+    store.set('sessionStorage', 'double.clientKey', key);
+  }
+  return key;
+}
+
+// `#code=1234` from the QR code wins over the stored one; strip it from the address bar.
+function loadCode() {
+  const m = /(?:^#|&)code=([^&]*)/.exec(location.hash);
+  if (m) {
+    const code = decodeURIComponent(m[1]).trim();
+    store.set('localStorage', 'double.code', code);
+    try { history.replaceState(null, '', location.pathname + location.search); } catch { /* ignore */ }
+    return code;
+  }
+  return store.get('localStorage', 'double.code') ?? '';
+}
+
+// ---------- State: everything the UI shows lives here ----------
+
+const state = {
+  // signaling
+  conn: 'idle',            // idle | connecting | open | joined | closed | waiting | stopped
+  retryInMs: 0,
+  joinedOnce: false,
+  clientId: null,
+  role: null,              // 'driver' | 'viewer'
+  driverId: null,
+  driverName: null,
+  wantControl: true,
+  status: null,            // last status payload
+  limits: null,
+  rtt: null,
+  // media
+  media: 'idle',           // see RtcSession
+  mediaDetail: '',
+  hasRemoteVideo: false,
+  videoStalled: false,
+  localStream: null,
+  canCapture: canCaptureMedia(),
+  insecureReason: null,
+  remoteMuted: false,
+  autoplayMuted: false,
+  needsTapToPlay: false,
+  // input
+  boost: false,
+  // connect overlay
+  showConnect: true,
+  connectBusy: false,
+  connectError: null,
+  // identity
+  clientKey: loadClientKey(),
+  code: loadCode(),
+  name: store.get('localStorage', 'double.name') ?? '',
+};
+
+const els = getElements();
+const ui = createUI(els);
+let controls = null;
+let renderQueued = false;
+
+function update(patch) {
+  Object.assign(state, patch);
+  if (renderQueued) return;
+  renderQueued = true;
+  queueMicrotask(() => {
+    renderQueued = false;
+    try {
+      ui.render(state);
+      controls?.setGate({
+        connected: state.conn === 'joined',
+        driver: state.role === 'driver',
+        stalled: state.videoStalled,
+      });
+    } catch (err) {
+      console.error('[main] render failed', err);
+    }
+  });
+}
+
+// ---------- Remote playback ----------
+
+// One MediaStream stays on the <video> for the whole page; tracks are swapped in and out.
+// Keeping the element's source stable keeps the autoplay permission granted by the Connect tap.
+const remoteStream = new MediaStream();
+els.remoteVideo.srcObject = remoteStream;
+
+function syncRemoteTracks(stream) {
+  const next = stream ? stream.getTracks() : [];
+  for (const t of remoteStream.getTracks()) if (!next.includes(t)) remoteStream.removeTrack(t);
+  for (const t of next) if (!remoteStream.getTracks().includes(t)) remoteStream.addTrack(t);
+  update({ hasRemoteVideo: remoteStream.getVideoTracks().length > 0 });
+  if (next.length) playRemote();
+}
+
+async function playRemote() {
+  const v = els.remoteVideo;
+  try {
+    await v.play();
+    if (state.needsTapToPlay) update({ needsTapToPlay: false });
+  } catch (err) {
+    if (err?.name === 'AbortError') return;   // replaced by a newer play()
+    if (!v.muted) {
+      // Autoplay with sound was refused: play muted and ask for a tap on the speaker.
+      v.muted = true;
+      update({ remoteMuted: true, autoplayMuted: true });
+      ui.toast('Tap the speaker button to hear the robot.', 'warn', 6000);
+      try {
+        await v.play();
+        return;
+      } catch { /* fall through */ }
+    }
+    update({ needsTapToPlay: true });
+  }
+}
+
+// ---------- Signaling + RTC ----------
+
+const stall = createStallDetector(els.remoteVideo, (stalled) => update({ videoStalled: stalled }));
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    stall.rearm();
+    requestWakeLock();
+  }
+});
+
+const sig = new Signaling({
+  url: signalingURL(),
+  makeJoin() {
+    const m = { type: 'join', v: 1, clientKey: state.clientKey, wantControl: state.wantControl };
+    if (state.name) m.name = state.name;
+    if (state.code) m.code = state.code;
+    return m;
+  },
+  onMessage: handleMessage,
+  onState(s, info) {
+    if (s === 'joined') return;            // handled by `welcome`
+    if (s === 'closed') rtc.close();
+    update({ conn: s, retryInMs: info.retryInMs ?? 0, rtt: s === 'closed' ? null : state.rtt });
+  },
+  onRtt(ms) { update({ rtt: ms }); },
+});
+
+const send = (msg) => sig.send(msg);
+
+const rtc = new RtcSession({
+  send,
+  canSignal: () => sig.isOpen && state.conn === 'joined',
+  onRemoteStream: (stream) => syncRemoteTracks(stream),
+  onMediaState(s, detail) {
+    if (s === 'unavailable' || s === 'full') stall.reset();
+    update({ media: s, mediaDetail: detail });
+  },
+});
+
+function handleMessage(m) {
+  switch (m.type) {
+    case 'welcome': {
+      const wasJoined = state.joinedOnce;
+      update({
+        conn: 'joined',
+        retryInMs: 0,
+        joinedOnce: true,
+        clientId: m.clientId ?? null,
+        role: m.role === 'driver' ? 'driver' : 'viewer',
+        driverId: m.status?.session?.driverId ?? (m.role === 'driver' ? m.clientId : null),
+        limits: m.limits ?? null,
+        status: m.status ?? state.status,
+        wantControl: m.role === 'driver',
+        connectError: null,
+      });
+      if (!wasJoined) {
+        ui.toast(m.role === 'driver' ? 'You are driving.' : 'Watching. Use "Take control" to drive.',
+          m.role === 'driver' ? 'good' : 'info');
+      }
+      rtc.resetSignaling(m.iceServers);
+      rtc.start(state.localStream).catch((err) => console.error('[main] rtc start failed', err));
+      break;
+    }
+    case 'answer':
+      rtc.handleAnswer(m.sdp).catch((err) => console.error('[main] answer failed', err));
+      break;
+    case 'ice':
+      rtc.handleIce(m.candidate).catch((err) => console.error('[main] ice failed', err));
+      break;
+    case 'role':
+      handleRole(m);
+      break;
+    case 'status':
+      update({ status: m, driverId: m.session?.driverId ?? null });
+      break;
+    case 'error':
+      handleError(m);
+      break;
+    default:
+      break;
+  }
+}
+
+function handleRole(m) {
+  const prev = state.role;
+  const role = m.role === 'driver' ? 'driver' : 'viewer';
+  const who = m.driverName || 'Someone';
+  update({
+    role,
+    driverId: m.driverId ?? null,
+    driverName: m.driverName ?? null,
+    wantControl: role === 'driver',
+  });
+  if (role === 'driver' && prev !== 'driver') {
+    ui.toast(m.reason === 'reclaimed' ? 'Control restored after reconnecting.' : 'You are driving now.', 'good');
+  } else if (role === 'viewer' && prev === 'driver') {
+    if (m.reason === 'takeover') ui.toast(`${who} took control. The robot stopped.`, 'warn', 5000);
+    else if (m.reason === 'released') ui.toast('You released control.');
+    else ui.toast('You are no longer driving.', 'warn');
+  } else if (role === 'viewer') {
+    if (m.reason === 'left') ui.toast('The driver left. Use "Take control" to drive.');
+    else if (m.reason === 'released') ui.toast('The driver released control.');
+    else if (m.driverId) ui.toast(`${who} is driving now.`);
+  }
+}
+
+const ERROR_TEXT = {
+  not_driver: 'You are not driving. Use "Take control" first.',
+  takeover_disabled: 'Taking control is turned off on this robot.',
+  robot_disconnected: 'The robot base is not connected.',
+  bad_message: 'The robot rejected a message.',
+};
+
+function handleError(m) {
+  if (m.code === 'bad_code') {
+    sig.stop();
+    rtc.close();
+    update({
+      showConnect: true,
+      connectBusy: false,
+      connectError: state.code
+        ? 'Wrong access code. Check the code on the robot\'s screen.'
+        : 'This robot needs an access code. It is shown on the robot\'s screen.',
+    });
+    queueMicrotask(() => { els.inCode.focus(); els.inCode.select(); });
+    return;
+  }
+  if (rtc.handleError(m.code)) return;
+  const text = ERROR_TEXT[m.code] ?? (m.message || `Error: ${m.code}`);
+  if (m.code === 'bad_message') console.warn('[main] bad_message', m.message);
+  ui.toast(text, m.code === 'robot_disconnected' ? 'warn' : 'error');
+}
+
+// ---------- Local media ----------
+
+function setLocalStream(stream) {
+  els.selfView.srcObject = stream;
+  if (stream) els.selfView.play().catch(() => { /* muted self-view; harmless */ });
+  update({ localStream: stream });
+}
+
+function describeMediaError(err) {
+  switch (err?.name) {
+    case 'NotAllowedError': return 'permission denied';
+    case 'NotFoundError': return 'no device found';
+    case 'NotReadableError': return 'device busy';
+    default: return err?.message || 'not available';
+  }
+}
+
+/** Toggles a local track; if we don't have one yet, asks for it and renegotiates. */
+async function toggleLocal(kind) {
+  const stream = state.localStream;
+  const track = kind === 'audio' ? stream?.getAudioTracks()[0] : stream?.getVideoTracks()[0];
+  if (track && track.readyState === 'live') {
+    track.enabled = !track.enabled;
+    update({});
+    return;
+  }
+  if (!canCaptureMedia()) return;
+  const { stream: got, error } = await acquireLocalMedia({ video: kind === 'video', audio: kind === 'audio' });
+  if (!got) {
+    ui.toast(`${kind === 'video' ? 'Camera' : 'Microphone'}: ${describeMediaError(error)}.`, 'error');
+    return;
+  }
+  const merged = new MediaStream([
+    ...(stream?.getTracks().filter((t) => t.kind !== kind && t.readyState === 'live') ?? []),
+    ...got.getTracks(),
+  ]);
+  setLocalStream(merged);
+  update({ insecureReason: null });
+  rtc.restart(merged);   // new offer replaces the peer on the server
+}
+
+// ---------- Connect ----------
+
+async function onConnect(e) {
+  e.preventDefault();
+  if (state.connectBusy) return;
+  const name = els.inName.value.trim();
+  const code = els.inCode.value.trim();
+  store.set('localStorage', 'double.name', name);
+  store.set('localStorage', 'double.code', code);
+  update({ name, code, connectBusy: true, connectError: null });
+
+  // Inside the click: lets the remote <video> play with sound later (autoplay policies).
+  els.remoteVideo.muted = false;
+  els.remoteVideo.play().catch(() => { /* nothing to play yet */ });
+
+  if (!state.localStream) {
+    const wantVideo = els.inSendCam.checked;
+    const wantAudio = els.inSendMic.checked;
+    let insecureReason = null;
+    if (!canCaptureMedia()) {
+      insecureReason = 'Not secure: your camera/mic can\'t be sent.';
+    } else if (wantVideo || wantAudio) {
+      const { stream, error } = await acquireLocalMedia({ video: wantVideo, audio: wantAudio });
+      if (stream) {
+        setLocalStream(stream);
+        const missing = [
+          wantVideo && !stream.getVideoTracks().length && 'camera',
+          wantAudio && !stream.getAudioTracks().length && 'microphone',
+        ].filter(Boolean);
+        if (missing.length) ui.toast(`No ${missing.join(' or ')} (${describeMediaError(error)}).`, 'warn', 5000);
+      } else {
+        insecureReason = `Camera/mic unavailable (${describeMediaError(error)}): you joined receive-only.`;
+      }
+    }
+    update({ insecureReason });
+  }
+
+  update({ showConnect: false, connectBusy: false });
+  requestWakeLock();
+  sig.start();
+}
+
+// ---------- Wake lock (keeps phones awake while driving) ----------
+
+let wakeLock = null;
+async function requestWakeLock() {
+  if (!navigator.wakeLock || wakeLock || state.showConnect || document.visibilityState !== 'visible') return;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { wakeLock = null; });
+  } catch { /* not allowed; fine */ }
+}
+
+// ---------- Buttons ----------
+
+function wire() {
+  els.inName.value = state.name;
+  els.inCode.value = state.code;
+  if (!canCaptureMedia()) {
+    els.inSendCam.checked = false;
+    els.inSendMic.checked = false;
+  }
+  els.form.addEventListener('submit', (e) => {
+    onConnect(e).catch((err) => {
+      console.error('[main] connect failed', err);
+      update({ connectBusy: false, connectError: 'Could not connect.' });
+    });
+  });
+
+  els.btnControl.addEventListener('click', () => {
+    if (state.role === 'driver') {
+      update({ wantControl: false });
+      send({ type: 'releaseControl' });
+    } else {
+      update({ wantControl: true });
+      send({ type: 'takeControl' });
+    }
+  });
+
+  els.btnMic.addEventListener('click', () => toggleLocal('audio').catch((err) => console.error(err)));
+  els.btnCam.addEventListener('click', () => toggleLocal('video').catch((err) => console.error(err)));
+
+  els.btnSound.addEventListener('click', () => {
+    const v = els.remoteVideo;
+    v.muted = !v.muted;
+    update({ remoteMuted: v.muted, autoplayMuted: false });
+    if (!v.muted) playRemote();
+  });
+
+  els.tapToPlay.addEventListener('click', () => {
+    els.remoteVideo.muted = false;
+    update({ remoteMuted: false, autoplayMuted: false, needsTapToPlay: false });
+    playRemote();
+  });
+
+  els.btnFullscreen.addEventListener('click', () => {
+    const doc = document;
+    const root = doc.documentElement;
+    const active = doc.fullscreenElement || doc.webkitFullscreenElement;
+    const p = active
+      ? (doc.exitFullscreen?.() ?? doc.webkitExitFullscreen?.())
+      : (root.requestFullscreen?.({ navigationUI: 'hide' }) ?? root.webkitRequestFullscreen?.());
+    Promise.resolve(p).catch(() => ui.toast('Full screen is not available here.'));
+  });
+  for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) {
+    document.addEventListener(ev, () => update({}));
+  }
+
+  els.btnBoost.title = `Boost (hold Shift): full speed instead of ${Math.round(NORMAL_SCALE * 100)}%`;
+
+  controls = createControls({
+    els: {
+      joystick: els.joystick,
+      poleUp: els.poleUp,
+      poleDown: els.poleDown,
+      park: els.park,
+      stand: els.stand,
+      estop: els.estop,
+      boost: els.btnBoost,
+    },
+    send,
+    onEStop() {
+      els.estop.classList.add('flash');
+      setTimeout(() => els.estop.classList.remove('flash'), 250);
+      ui.toast('Emergency stop sent.', 'error', 2500);
+    },
+    onBoostChange(on) { update({ boost: on }); },
+  });
+}
+
+// ---------- Safety net: never let an error escape silently ----------
+
+window.addEventListener('error', (e) => console.error('[main] uncaught', e.error ?? e.message));
+window.addEventListener('unhandledrejection', (e) => {
+  console.error('[main] unhandled rejection', e.reason);
+  e.preventDefault();
+});
+
+wire();
+update({});
+
+// For debugging from the console.
+Object.defineProperty(window, '__double', { value: { state, sig, rtc } });
