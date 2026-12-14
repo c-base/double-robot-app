@@ -93,6 +93,19 @@ import Testing
         try await eventually { await server.hub.clients().isEmpty }
     }
 
+    @Test func serverStopSendsGoingAwayBeforeCancelling() async throws {
+        let (server, port, _) = try await startServer()
+        let task = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:\(port)/ws")!)
+        task.resume()
+        try await task.send(.string(joinJSON(key: "stopping")))
+        _ = try await receive(task, type: "welcome")
+        await server.stop()
+        await #expect(throws: (any Error).self) {
+            for _ in 0..<50 { _ = try await task.receive() }
+        }
+        #expect(task.closeCode == .goingAway)
+    }
+
     @Test func oversizedMessageClosesWith1009() async throws {
         let (server, port, _) = try await startServer()
         defer { Task { await server.stop() } }

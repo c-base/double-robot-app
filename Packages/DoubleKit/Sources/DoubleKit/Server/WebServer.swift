@@ -104,6 +104,15 @@ public actor WebServer {
         return statuses()
     }
 
+    /// Waits until every open connection has finished on its own (e.g. after the hub queued
+    /// close frames), or until `timeout` passes. Doesn't cancel anything; call `stop()` after.
+    public func drain(timeout: Duration) async {
+        let deadline = ContinuousClock.now + timeout
+        while !openConnections.isEmpty, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     /// Cancels the listeners and every open connection. WebSocket clients should be closed
     /// through the hub first (`SessionHub.stop()`), so they get a close frame.
     public func stop() {

@@ -92,6 +92,9 @@ public actor DoubleServer {
     /// The robot stays connected; call `robot.shutdown()` separately to release it.
     public func stop() async {
         await hub.stop()
+        // Give the queued 1001 close frames a moment to reach the browsers before the
+        // connections are cancelled; otherwise they see 1006 instead of "server stopping".
+        await web.drain(timeout: .milliseconds(500))
         await web.stop()
     }
 
