@@ -3,7 +3,7 @@
 import { Signaling, signalingURL, CLOSE } from './signaling.js';
 import { RtcSession, acquireLocalMedia, canCaptureMedia } from './rtc.js';
 import { createControls, NORMAL_SCALE } from './controls.js';
-import { createUI, createStallDetector, getElements } from './ui.js';
+import { createUI, createStallDetector, getElements, ESTOP_BANNER_MS } from './ui.js';
 
 // ---------- Storage (may throw in locked-down browsers) ----------
 
@@ -94,6 +94,9 @@ const state = {
   needsTapToPlay: false,
   // input
   boost: false,
+  needsNeutral: false,     // held input must be released before driving (after a halt)
+  estop: null,             // { who, at } from the last `estop` message
+
   // connect overlay
   showConnect: true,
   connectBusy: false,
@@ -256,6 +259,9 @@ function handleMessage(m) {
     case 'status':
       update({ status: m, driverId: m.session?.driverId ?? null });
       break;
+    case 'estop':
+      handleEStop(m);
+      break;
     case 'error':
       handleError(m);
       break;
@@ -290,6 +296,20 @@ function handleRole(m) {
     else if (m.driverId === LOCAL_PAD_ID) ui.toast('The iPad took control.', 'warn');
     else if (m.driverId) ui.toast(`${who} is driving now.`);
   }
+}
+
+let estopTimer = 0;
+
+// Someone (maybe us) pressed E-STOP. The server ignores drive until the driver releases the
+// controls, so stop every input loop now and make the user let go before driving again.
+function handleEStop(m) {
+  controls?.remoteStop();
+  const who = m.by === state.clientId ? 'you'
+    : m.by === LOCAL_PAD_ID ? 'the iPad'
+      : (m.byName || 'another user');
+  update({ estop: { who, at: performance.now() } });
+  clearTimeout(estopTimer);
+  estopTimer = setTimeout(() => update({}), ESTOP_BANNER_MS + 50);
 }
 
 const ERROR_TEXT = {
@@ -512,6 +532,7 @@ function wire() {
       ui.toast('Emergency stop sent.', 'error', 2500);
     },
     onBoostChange(on) { update({ boost: on }); },
+    onNeedsNeutral(on) { update({ needsNeutral: on }); },
   });
 }
 

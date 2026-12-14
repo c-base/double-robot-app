@@ -13,6 +13,7 @@ export function getElements() {
     tapToPlay: $('tap-to-play'),
     stall: $('stall'),
     banner: $('banner'),
+    estopBanner: $('estop-banner'),
     toasts: $('toasts'),
     overlay: $('connect-overlay'),
     form: $('connect-form'),
@@ -58,6 +59,8 @@ const known = (v) => typeof v === 'number' && Number.isFinite(v);
 const pct = (v) => (known(v) ? `${Math.round(v * 100)}%` : '–');
 
 const TOAST_DEDUPE_MS = 3000;
+/** How long the E-STOP banner stays up at least (it also stays while input is still held). */
+export const ESTOP_BANNER_MS = 4000;
 const LOCAL_PAD_ID = 'local-ipad';
 
 const KICKSTAND_TEXT = {
@@ -327,6 +330,21 @@ export function createUI(els) {
     }
   }
 
+  // "E-STOP by X": at least a few seconds, and as long as the driver still holds input.
+  function renderEStop(s) {
+    const e = s.estop;
+    const driver = s.role === 'driver';
+    const held = driver && s.needsNeutral;
+    const show = !!e && s.conn === 'joined' && (held || performance.now() - e.at < ESTOP_BANNER_MS);
+    els.estopBanner.hidden = !show;
+    if (!show) return;
+    const text = held
+      ? `E-STOP by ${e.who}. Release the controls to re-arm.`
+      : driver ? `E-STOP by ${e.who}. The robot stopped; drive again when ready.`
+        : `E-STOP by ${e.who}. The robot stopped.`;
+    if (els.estopBanner.textContent !== text) els.estopBanner.textContent = text;
+  }
+
   function renderDriveHint(s) {
     const robot = s.status?.robot;
     let hint = '';
@@ -379,6 +397,7 @@ export function createUI(els) {
     renderMediaButtons(s);
     renderVideo(s);
     renderBanner(s);
+    renderEStop(s);
     renderDriveHint(s);
     renderNotice(s);
     renderOverlay(s);

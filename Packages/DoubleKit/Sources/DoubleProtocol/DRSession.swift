@@ -7,7 +7,7 @@
 /// - Acks are consumed here and never returned as messages.
 /// - Sending a command cancels pending retransmits of the same command and of its group
 ///   (pole up/down/stop/speed, kickstand deploy/retract, travel data start/stop), so a late
-///   retry can't undo a newer command.
+///   retry can't undo a newer command. This includes fire-and-forget commands (`poleSpeed`).
 public struct DRSession: Sendable {
     public typealias Instant = ContinuousClock.Instant
 
@@ -44,18 +44,20 @@ public struct DRSession: Sendable {
     /// Incoming packets the decoder threw away (bad checksum, ack type or length).
     public var droppedPackets: Int { decoder.droppedPackets }
 
+    /// Valid packets received so far, acks included: the robot's sign of life.
+    public private(set) var packetsReceived = 0
+
     /// Encodes `command` and, if it wants an ack, tracks it for retransmission.
     /// Returns the bytes to write now.
     public mutating func send(_ command: RobotCommand, now: Instant) -> [UInt8] {
         let packet = command.packet
         let wire = packet.encoded()
+        if let group = command.exclusionGroup {
+            pending.removeAll { $0.command.exclusionGroup == group }
+        }
         guard packet.ack == .request else { return wire }
         let key = packet.checksum
-        let group = command.exclusionGroup
-        pending.removeAll { p in
-            (p.packet.command == packet.command && p.packet.checksum == key)
-                || (group != nil && p.command.exclusionGroup == group)
-        }
+        pending.removeAll { $0.packet.command == packet.command && $0.packet.checksum == key }
         pending.append(Pending(command: command, packet: packet, wire: wire, firstSent: now, lastSent: now, sends: 1))
         return wire
     }
@@ -66,6 +68,7 @@ public struct DRSession: Sendable {
         var messages: [RobotMessage] = []
         var reply: [UInt8] = []
         for packet in decoder.push(bytes) {
+            packetsReceived += 1
             if packet.ack == .request {
                 reply += packet.ackReply().encoded()
             }

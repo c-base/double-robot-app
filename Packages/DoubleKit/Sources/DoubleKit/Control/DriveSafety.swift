@@ -51,10 +51,19 @@ public enum DriveInputResult: Sendable, Equatable {
     case notDriver
     /// `requireVideo` is on and the driver's video isn't connected.
     case videoRequired
+    /// An emergency stop is latched: drive and pole moves are ignored until the driver sends a
+    /// neutral drive (throttle 0 and turn 0).
+    case eStopped
 }
 
 /// Driver gate, watchdogs, scaling and slew limiting. Pure; time is passed in. `DriveLoop`
 /// calls `tick` at 20 Hz and sends the result to the robot.
+///
+/// E-STOP latch: `eStop()` (a `stop` from anyone, the app's E-STOP, kickstand deploy) stops
+/// everything and latches. While latched, non-neutral `drive` and pole up/down are ignored
+/// (`.eStopped`); pole stop is still accepted. The driver re-arms by sending a neutral drive
+/// (throttle 0 and turn 0) after the stop, i.e. by releasing the controls. A driver change
+/// clears the latch: it stops everything anyway and the new driver starts from fresh input.
 public struct DriveSafety: Sendable {
     public typealias Instant = ContinuousClock.Instant
 
@@ -62,7 +71,7 @@ public struct DriveSafety: Sendable {
         didSet {
             limits.maxSpeed = limits.maxSpeed.clamped(to: 0...1)
             limits.maxTurn = limits.maxTurn.clamped(to: 0...1)
-            if !videoOK { zeroDriveTarget() }
+            if !videoOK { videoLost() }
         }
     }
     public private(set) var driver: ClientID?
@@ -71,6 +80,8 @@ public struct DriveSafety: Sendable {
     public private(set) var driverVideoExempt = false
     /// The last tick's output.
     public private(set) var output = RobotOutputs.stopped
+    /// An emergency stop is latched until the driver sends a neutral drive.
+    public private(set) var eStopped = false
 
     private var target: (throttle: Double, turn: Double) = (0, 0)
     private var lastDriveInput: Instant?
@@ -90,8 +101,10 @@ public struct DriveSafety: Sendable {
         !limits.requireVideo || driverVideoExempt || driverMediaState == .connected
     }
 
-    /// Changes the driver. Always stops everything (handoff stop).
+    /// Changes the driver. Always stops everything (handoff stop). A different driver clears the
+    /// E-STOP latch.
     public mutating func setDriver(_ id: ClientID?, mediaState: MediaPeerState? = nil, videoExempt: Bool = false) {
+        if id != driver { eStopped = false }
         driver = id
         driverMediaState = mediaState
         driverVideoExempt = videoExempt
@@ -99,15 +112,20 @@ public struct DriveSafety: Sendable {
     }
 
     /// `client`'s peer connection changed; ignored unless `client` is the driver. Leaving
-    /// `.connected` stops driving when video is required.
+    /// `.connected` stops driving and the pole when video is required.
     public mutating func updateMedia(_ state: MediaPeerState?, for client: ClientID) {
         guard client == driver else { return }
         driverMediaState = state
-        if !videoOK { zeroDriveTarget() }
+        if !videoOK { videoLost() }
     }
 
     public mutating func drive(from id: ClientID, throttle: Double, turn: Double, now: Instant) -> DriveInputResult {
         guard id == driver, driver != nil else { return .notDriver }
+        if eStopped {
+            // Only a neutral drive re-arms; anything else may be input from before the stop.
+            guard throttle == 0 && turn == 0 else { return .eStopped }
+            eStopped = false
+        }
         guard videoOK else {
             zeroDriveTarget()
             return .videoRequired
@@ -119,8 +137,17 @@ public struct DriveSafety: Sendable {
         return .accepted
     }
 
+    /// Pole stop is always accepted from the driver. Up/down are refused while E-STOP is latched
+    /// or (with `requireVideo`) while the driver's video is down.
     public mutating func pole(from id: ClientID, action: PoleAction, now: Instant) -> DriveInputResult {
         guard id == driver, driver != nil else { return .notDriver }
+        if action != .stop {
+            if eStopped { return .eStopped }
+            guard videoOK else {
+                stopPoleTarget()
+                return .videoRequired
+            }
+        }
         poleTarget = action
         lastPoleInput = action == .stop ? nil : now
         return .accepted
@@ -129,9 +156,15 @@ public struct DriveSafety: Sendable {
     /// Zero drive and pole stop, effective immediately (no slew).
     public mutating func allStop() {
         zeroDriveTarget()
-        poleTarget = .stop
-        lastPoleInput = nil
+        stopPoleTarget()
         output = .stopped
+    }
+
+    /// `allStop`, then latch: drive and pole moves stay ignored until the driver sends a neutral
+    /// drive.
+    public mutating func eStop() {
+        allStop()
+        eStopped = true
     }
 
     /// Advances to `now` and returns what the robot should do.
@@ -147,10 +180,9 @@ public struct DriveSafety: Sendable {
         if let last = lastDriveInput, now - last >= limits.driveTimeout { zeroDriveTarget() }
         if lastDriveInput == nil || driver == nil || !videoOK { target = (0, 0) }
         if poleTarget != .stop, lastPoleInput.map({ now - $0 >= limits.poleTimeout }) ?? true {
-            poleTarget = .stop
-            lastPoleInput = nil
+            stopPoleTarget()
         }
-        if driver == nil { poleTarget = .stop }
+        if driver == nil || !videoOK || eStopped { stopPoleTarget() }
 
         let step = limits.acceleration * dt
         output = RobotOutputs(
@@ -159,6 +191,17 @@ public struct DriveSafety: Sendable {
             pole: poleTarget
         )
         return output
+    }
+
+    private mutating func videoLost() {
+        zeroDriveTarget()
+        stopPoleTarget()
+        output.pole = .stop
+    }
+
+    private mutating func stopPoleTarget() {
+        poleTarget = .stop
+        lastPoleInput = nil
     }
 
     private mutating func zeroDriveTarget() {

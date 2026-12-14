@@ -33,16 +33,41 @@ private func readyLink(at time: ContinuousClock.Instant = t0) -> RobotLink {
 }
 
 @Suite struct RobotLinkTests {
-    @Test func openRequestsVersionThenStatus() {
+    @Test func openRequestsVersionThenStatusAndStopsEverything() {
         var link = RobotLink()
         let bytes = link.open(now: t0)
-        #expect(bytes == [
+        #expect(Array(bytes.prefix(24)) == [
             0x00, 0x00, 0x01, 0x00, 0x01, 0x06, 0x01, 0x02, 0x01, 0x25, 0x01, 0x2d,
             0x00, 0x00, 0x01, 0x00, 0x01, 0x06, 0x01, 0x01, 0x01, 0x1f, 0x01, 0x26,
         ])
+        // Whatever the robot did when the link dropped ends now: pole stop and a neutral drive.
+        #expect(packets(bytes) == [
+            RobotCommand.requestVersion.packet, RobotCommand.requestStatus.packet,
+            RobotCommand.poleStop.packet, RobotCommand.driveStop.packet,
+        ])
         #expect(link.isOpen)
         #expect(!link.status.connected)
-        #expect(link.pendingCommands == [.requestVersion])
+        #expect(link.target == (0, 0))
+        #expect(link.pendingCommands == [.requestVersion, .poleStop])
+    }
+
+    /// The robot loses the link while the pole moves; the hub's stop can't be sent while closed,
+    /// so reopening must stop the pole itself.
+    @Test func reopenAfterDropStopsPoleAndDrive() {
+        var link = readyLink()
+        _ = link.receive(statusReply(kickstand: 2), now: t0)
+        _ = link.pole(.up, now: t0)
+        _ = link.drive(throttle: 1, turn: 0, now: t0)
+        link.close()
+        #expect(link.stop(now: ms(10)).isEmpty)
+        var reopen = link.open(now: ms(2000))
+        reopen += link.tick(now: ms(2050)).bytes
+        let sent = packets(reopen)
+        #expect(sent.contains(RobotCommand.poleStop.packet))
+        #expect(!sent.contains(RobotCommand.poleUp.packet))
+        #expect(drives(reopen).allSatisfy { $0 == [127, 127] })
+        #expect(!drives(reopen).isEmpty)
+        #expect(link.target == (0, 0))
     }
 
     @Test func closedLinkSendsNothing() {
@@ -101,12 +126,62 @@ private func readyLink(at time: ContinuousClock.Instant = t0) -> RobotLink {
 
     @Test func drivesNeutralUntilFirmwareKnown() {
         var link = RobotLink()
-        _ = link.open(now: t0)
+        #expect(drives(link.open(now: t0)) == [[127, 127]])
         #expect(drives(link.drive(throttle: 0.5, turn: 0.5, now: t0)) == [[127, 127]])
         _ = link.receive(versionReply, now: ms(10))
         // Same target: nothing right away, but the firmware made it sendable, so the next tick does.
         #expect(drives(link.drive(throttle: 0.5, turn: 0.5, now: ms(20))) == [])
         #expect(drives(link.tick(now: ms(50)).bytes) == [[190, 63]])
+    }
+
+    @Test func poleMovesAndStandingWaitForFirmware() {
+        var link = RobotLink()
+        _ = link.open(now: t0)
+        #expect(link.pole(.up, now: ms(10)).isEmpty)
+        #expect(link.pole(.down, now: ms(10)).isEmpty)
+        #expect(link.retractKickstand(now: ms(10)).isEmpty)
+        // Stopping and parking always go out.
+        #expect(packets(link.pole(.stop, now: ms(10))) == [RobotCommand.poleStop.packet])
+        #expect(packets(link.deployKickstand(now: ms(10))) == [RobotCommand.deployKickstand.packet])
+
+        // Firmware 0 (bootloader): still no moves.
+        _ = link.receive(DRPacket(ack: .request, command: 0x26, data: [4, 0, 3]).encoded(), now: ms(20))
+        #expect(link.pole(.up, now: ms(30)).isEmpty)
+        #expect(link.retractKickstand(now: ms(30)).isEmpty)
+
+        var ready = readyLink()
+        #expect(packets(ready.pole(.up, now: t0)) == [RobotCommand.poleUp.packet])
+        #expect(packets(ready.retractKickstand(now: t0)) == [RobotCommand.retractKickstand.packet])
+    }
+
+    @Test func silentRobotDisconnectsAndZeroesDrive() {
+        var link = readyLink()
+        _ = link.drive(throttle: 1, turn: 0, now: t0)
+        var t = 0
+        // Driving keeps going for up to 3 s without any reply.
+        while t < 2900 {
+            t += 50
+            _ = link.drive(throttle: 1, turn: 0, now: ms(t))
+            _ = link.tick(now: ms(t))
+        }
+        #expect(link.status.connected)
+        #expect(link.target == (1, 0))
+        // No packet at all for 3 s → disconnected, target zero, neutral packets only.
+        t = 3000
+        _ = link.drive(throttle: 1, turn: 0, now: ms(t))
+        let out = link.tick(now: ms(t))
+        #expect(!link.status.connected)
+        #expect(link.target == (0, 0))
+        #expect(drives(out.bytes).allSatisfy { $0 == [127, 127] })
+        #expect(link.driveCommand == .driveStop)
+        #expect(link.pole(.up, now: ms(t)).isEmpty)
+        // Even a fresh drive call doesn't move a silent robot.
+        #expect(drives(link.drive(throttle: 0.5, turn: 0, now: ms(3100))).allSatisfy { $0 == [127, 127] })
+
+        // It answers again: connected, and driving works.
+        _ = link.receive(statusReply(kickstand: 2), now: ms(3200))
+        #expect(link.status.connected)
+        #expect(drives(link.drive(throttle: 0.4, turn: 0, now: ms(3300))) == [[177, 127]])
     }
 
     @Test func firmwareZeroNeverDrives() {

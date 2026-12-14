@@ -11,6 +11,11 @@
 //   pole {action:'up'|'down'} immediately and every 200 ms while held; pole {action:'stop'} on release
 //   kickstand {action:'deploy'|'retract'} on click (Park / Stand)
 //   stop                    E-STOP button or Space, from any role
+//
+// E-STOP latch: after `stop` (from anyone; the server tells everyone with `estop`) and after
+// Park, the server ignores drive and pole moves until the driver sends a neutral drive. On
+// either, this client halts (pole released, input must return to neutral, like on blur), sends
+// one neutral drive to re-arm once it may, and only drives again after the user has let go.
 
 const DRIVE_INTERVAL_MS = 50;
 const POLE_REPEAT_MS = 200;
@@ -37,8 +42,9 @@ function isTextField(el) {
  * @param send  (msg) => boolean
  * @param onEStop  () => void, UI feedback
  * @param onBoostChange (boolean) => void
+ * @param onNeedsNeutral (boolean) => void, true while held input waits to be released
  */
-export function createControls({ els, send, onEStop, onBoostChange }) {
+export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutral }) {
   const keys = { fwd: false, back: false, left: false, right: false };
   const joy = { pointerId: null, throttle: 0, turn: 0 };
   let shiftHeld = false;
@@ -52,7 +58,15 @@ export function createControls({ els, send, onEStop, onBoostChange }) {
   // After any safety halt the input must return to neutral before driving resumes, so a key
   // or finger that was down when video stalled can't restart the robot by itself.
   let needsNeutral = false;
+  // The server latched a stop (E-STOP or Park) and waits for a neutral drive from the driver.
+  let rearmPending = false;
   let pole = { dir: null, timer: 0, source: null };
+
+  function setNeedsNeutral(v) {
+    if (needsNeutral === v) return;
+    needsNeutral = v;
+    onNeedsNeutral?.(v);
+  }
 
   const canDrive = () => gate.connected && gate.driver && gate.robot && !gate.stalled && focused && visible;
   const boosting = () => shiftHeld || boostToggle;
@@ -70,10 +84,10 @@ export function createControls({ els, send, onEStop, onBoostChange }) {
   function currentDrive() {
     const { throttle, turn } = rawInput();
     if (throttle === 0 && turn === 0) {
-      needsNeutral = false;
+      setNeedsNeutral(false);
       return { throttle: 0, turn: 0 };
     }
-    if (needsNeutral || !canDrive()) return { throttle: 0, turn: 0 };
+    if (needsNeutral || rearmPending || !canDrive()) return { throttle: 0, turn: 0 };
     const s = boosting() ? BOOST_SCALE : NORMAL_SCALE;
     return { throttle: round3(throttle * s), turn: round3(turn * s) };
   }
@@ -81,12 +95,14 @@ export function createControls({ els, send, onEStop, onBoostChange }) {
   function tick() {
     const d = currentDrive();
     const nonZero = d.throttle !== 0 || d.turn !== 0;
+    const mayControl = gate.connected && gate.driver && gate.robot;
     if (nonZero) {
       send({ type: 'drive', throttle: d.throttle, turn: d.turn });
       lastSentNonZero = true;
-    } else if (lastSentNonZero) {
-      // After losing the driver role or the robot the server has already stopped it.
-      if (gate.connected && gate.driver && gate.robot) send({ type: 'drive', throttle: 0, turn: 0 });
+    } else if (lastSentNonZero || (rearmPending && mayControl)) {
+      // After losing the driver role or the robot the server has already stopped it. The zero
+      // also re-arms a latched stop; until it goes out, currentDrive() stays at zero.
+      if (mayControl && send({ type: 'drive', throttle: 0, turn: 0 })) rearmPending = false;
       lastSentNonZero = false;
     }
   }
@@ -106,9 +122,15 @@ export function createControls({ els, send, onEStop, onBoostChange }) {
       shiftHeld = false;
       releaseJoystick();
     }
-    needsNeutral = true;
+    setNeedsNeutral(true);
     stopPole();
     tick();
+  }
+
+  /** The server latched a stop: halt, and re-arm with a neutral drive once input is released. */
+  function latched() {
+    rearmPending = true;
+    halt();
   }
 
   // ---------- Pole ----------
@@ -161,9 +183,13 @@ export function createControls({ els, send, onEStop, onBoostChange }) {
 
   // ---------- Kickstand ----------
 
-  els.park.addEventListener('click', () => {
-    if (canDrive()) send({ type: 'kickstand', action: 'deploy' });
-  });
+  // Parking latches on the server like E-STOP.
+  function park() {
+    if (!canDrive()) return;
+    send({ type: 'kickstand', action: 'deploy' });
+    latched();
+  }
+  els.park.addEventListener('click', park);
   els.stand.addEventListener('click', () => {
     if (canDrive()) send({ type: 'kickstand', action: 'retract' });
   });
@@ -176,10 +202,11 @@ export function createControls({ els, send, onEStop, onBoostChange }) {
     if (now - lastEStop < 300) return;   // pointerdown + click from the same press
     lastEStop = now;
     send({ type: 'stop' });
-    // `stop` already zeroes drive and pole on the server; just reset local input.
+    // `stop` already zeroes drive and pole on the server. Inputs aren't cleared: a held key or
+    // stick must really be released (a cleared key would come back with the next auto-repeat).
     lastSentNonZero = false;
     stopPole(undefined, { silent: true });
-    halt({ clearInputs: true });
+    latched();
     onEStop?.();
   }
   els.estop.addEventListener('pointerdown', (e) => { if (e.button <= 0) eStop(); });
@@ -218,7 +245,7 @@ export function createControls({ els, send, onEStop, onBoostChange }) {
       case 'KeyR': case 'PageUp': e.preventDefault(); startPole('up', 'key'); break;
       case 'KeyF': case 'PageDown': e.preventDefault(); startPole('down', 'key'); break;
       case 'Digit1': if (canDrive()) send({ type: 'kickstand', action: 'retract' }); break;
-      case 'Digit2': if (canDrive()) send({ type: 'kickstand', action: 'deploy' }); break;
+      case 'Digit2': park(); break;
       default: break;
     }
   });
@@ -338,6 +365,9 @@ export function createControls({ els, send, onEStop, onBoostChange }) {
   return {
     setGate,
     halt,
+    /** The server sent `estop`: stop all input loops; driving resumes after a release. */
+    remoteStop: latched,
+    needsNeutral: () => needsNeutral,
     isBoosting: boosting,
     dispose() {
       clearInterval(driveTimer);

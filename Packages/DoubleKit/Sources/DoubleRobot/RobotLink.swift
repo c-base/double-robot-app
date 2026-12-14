@@ -10,8 +10,14 @@ import DoubleProtocol
 /// - The current target goes out every 200 ms while open, and immediately when it changes
 ///   (but at most every 50 ms; a change inside that window goes out on the next `tick`).
 /// - Watchdog: no `drive` call for 500 ms → target (0, 0).
-/// - Until a version reply with firmware > 0 has arrived, only neutral drive packets are sent.
+/// - Until a version reply with firmware > 0 has arrived, only neutral drive packets are sent,
+///   and pole up/down and kickstand retract (stand up) aren't sent at all. Pole stop and
+///   kickstand deploy (park) always go out: both only ever make the robot safer.
 /// - Like the SDK, throttle is halved while the pole is above 50 %.
+/// - Opening sends pole stop and a neutral drive right away: whatever the robot was doing when
+///   the link dropped (a `stop` while closed can't be sent) ends now.
+/// - Silence: no packet from the robot for `replyTimeout` while connected → `status.connected`
+///   turns false and the drive target zero (neutral packets only) until it answers again.
 public struct RobotLink: Sendable {
     public typealias Instant = ContinuousClock.Instant
 
@@ -21,6 +27,8 @@ public struct RobotLink: Sendable {
     public static let statusPollInterval: Duration = .seconds(1)
     /// The version request is re-sent at this interval until a version reply arrives.
     public static let versionRetryInterval: Duration = .seconds(3)
+    /// No packet for this long (about three status polls) → `status.connected = false`.
+    public static let replyTimeout: Duration = .seconds(3)
 
     /// What happened during `receive` or `tick`.
     public struct Output: Sendable, Equatable {
@@ -47,15 +55,17 @@ public struct RobotLink: Sendable {
     private var lastStatusRequest: Instant?
     private var lastVersionRequest: Instant?
     private var driveDirty = false
+    private var lastReply: Instant?
 
     public init() {}
 
     /// True once the robot reported firmware > 0 (not bootloader / reduced mode).
     public var canDrive: Bool { (version?.firmware ?? 0) > 0 }
 
-    /// The drive packet the link sends right now: the target, or neutral if driving isn't allowed.
+    /// The drive packet the link sends right now: the target, or neutral if driving isn't allowed
+    /// (firmware unknown or 0, or the robot went silent).
     public var driveCommand: RobotCommand {
-        guard canDrive else { return .driveStop }
+        guard canDrive, status.connected else { return .driveStop }
         let poleHigh = (status.poleHeight ?? 0) > 0.5
         return .drive(throttle: poleHigh ? target.throttle / 2 : target.throttle, turn: target.turn)
     }
@@ -68,7 +78,9 @@ public struct RobotLink: Sendable {
 
     // MARK: Transport lifecycle
 
-    /// A transport opened: starts a fresh session and asks for version, then status.
+    /// A transport opened: starts a fresh session (drive target zero), asks for version, then
+    /// status, and sends pole stop and a neutral drive. That drive packet doesn't count for the
+    /// rate limit, so a real target can follow at once.
     public mutating func open(now: Instant) -> [UInt8] {
         self = RobotLink()
         isOpen = true
@@ -76,6 +88,7 @@ public struct RobotLink: Sendable {
         lastStatusRequest = now
         lastDriveCall = now
         return session.send(.requestVersion, now: now) + session.send(.requestStatus, now: now)
+            + session.send(.poleStop, now: now) + session.send(.driveStop, now: now)
     }
 
     /// The transport closed: status becomes `.disconnected` and the drive target zero.
@@ -92,21 +105,26 @@ public struct RobotLink: Sendable {
         return sendDrive(now: now)
     }
 
+    /// Up/down only once the robot may move (`canDrive` and answering); stop always.
     public mutating func pole(_ action: PoleAction, now: Instant) -> [UInt8] {
         let command: RobotCommand = switch action {
         case .up: .poleUp
         case .down: .poleDown
         case .stop: .poleStop
         }
+        guard action == .stop || canMove else { return [] }
         return send(command, now: now)
     }
 
+    /// Parking is always allowed.
     public mutating func deployKickstand(now: Instant) -> [UInt8] {
         send(.deployKickstand, now: now)
     }
 
+    /// Standing up only once the robot may move (`canDrive` and answering).
     public mutating func retractKickstand(now: Instant) -> [UInt8] {
-        send(.retractKickstand, now: now)
+        guard canMove else { return [] }
+        return send(.retractKickstand, now: now)
     }
 
     /// Target zero, pole stop and a neutral drive packet, right now (no rate limit).
@@ -133,7 +151,9 @@ public struct RobotLink: Sendable {
     /// Feeds bytes read from the robot.
     public mutating func receive(_ bytes: some Sequence<UInt8>, now: Instant) -> Output {
         guard isOpen else { return Output() }
+        let received = session.packetsReceived
         let (messages, reply) = session.receive(bytes)
+        if session.packetsReceived != received { lastReply = now }
         var out = Output(bytes: reply, messages: messages)
         for message in messages {
             switch message {
@@ -161,6 +181,10 @@ public struct RobotLink: Sendable {
             setTarget(0, 0)
         }
         guard isOpen else { return Output() }
+        if status.connected, let lastReply, now - lastReply >= Self.replyTimeout {
+            status.connected = false
+            setTarget(0, 0)
+        }
         var out = Output()
         let sinceSent = sinceDriveSent(now)
         if sinceSent >= Self.driveInterval || (driveDirty && sinceSent >= Self.minDriveInterval) {
@@ -180,6 +204,9 @@ public struct RobotLink: Sendable {
     }
 
     // MARK: Private
+
+    /// Pole moves and standing up need a robot that drives and answers.
+    private var canMove: Bool { canDrive && status.connected }
 
     private mutating func send(_ command: RobotCommand, now: Instant) -> [UInt8] {
         guard isOpen else { return [] }

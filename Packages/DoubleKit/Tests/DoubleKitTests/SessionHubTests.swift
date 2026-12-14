@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import DoubleKit
 
@@ -52,6 +53,30 @@ import Testing
         let (_, _, second) = try await joined(hub, key: "k2", secure: false)
         #expect(second["role"] as? String == "viewer")
         #expect(second["secure"] as? Bool == false)
+        await hub.stop()
+    }
+
+    @Test func globalCodeLockoutIsLogged() async throws {
+        let hub = await makeHub(config: HubConfig(requireCode: true, accessCode: "4321"))
+        let logged = OSAllocatedUnfairLock(initialState: false)
+        let watcher = Task {
+            for await event in hub.events {
+                if case .error(let text) = event, text.contains("wrong access codes") { logged.withLock { $0 = true } }
+            }
+        }
+        defer { watcher.cancel() }
+        for i in 0...20 {
+            let transport = FakeTransport(remoteAddress: "10.0.9.\(i)")
+            Task { await hub.serve(transport, secure: true) }
+            transport.receive(joinJSON(key: "k\(i)", code: "0000"))
+            try await eventually { transport.closeCode == HubCloseCode.badCode }
+        }
+        try await eventually("lockout logged") { logged.withLock { $0 } }
+        // The right code is refused now too.
+        let late = FakeTransport(remoteAddress: "10.0.10.1")
+        Task { await hub.serve(late, secure: true) }
+        late.receive(joinJSON(key: "late", code: "4321"))
+        try await eventually { late.closeCode == HubCloseCode.badCode }
         await hub.stop()
     }
 
@@ -152,6 +177,58 @@ import Testing
         try await eventually { await robot.stopCount > stops }
         #expect(await robot.lastDrive == (0, 0))
         #expect(await hub.driverID != nil)  // the driver keeps the role
+        await hub.stop()
+    }
+
+    /// A viewer's `stop` while the driver holds a key: the robot stays stopped although the
+    /// driver's browser keeps sending drive, everyone is told, and a neutral drive re-arms.
+    @Test func eStopLatchesAndIsBroadcast() async throws {
+        let hub = await makeHub()
+        let (driver, driverReader, _) = try await joined(hub, key: "d", name: "Dee")
+        let (viewer, viewerReader, viewerWelcome) = try await joined(hub, key: "v", wantControl: false, name: "Vic")
+        let viewerID = try #require(viewerWelcome["clientId"] as? String)
+        let pump = Task {
+            while !Task.isCancelled {
+                driver.receive(driveJSON(1, 0))
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        defer { pump.cancel() }
+        try await eventually { await robot.lastDrive.throttle == 0.6 }
+
+        viewer.receive(#"{"type":"stop"}"#)
+        let estop = try await driverReader.next("estop")
+        #expect(estop["by"] as? String == viewerID)
+        #expect(estop["byName"] as? String == "Vic")
+        #expect(try await viewerReader.next("estop")["by"] as? String == viewerID)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await robot.lastDrive == (0, 0))
+        #expect(await hub.robotOutputs() == .stopped)
+
+        // The browser saw `estop`: it halts and sends one neutral drive; then the user presses again.
+        pump.cancel()
+        driver.receive(driveJSON(0, 0))
+        driver.receive(driveJSON(1, 0))
+        try await eventually { await robot.lastDrive.throttle == 0.6 }
+
+        // The app's E-STOP is reported as the iPad.
+        await hub.emergencyStop()
+        let local = try await driverReader.next("estop")
+        #expect(local["by"] as? String == "local-ipad")
+        #expect(local["byName"] as? String == "iPad")
+        await hub.stop()
+    }
+
+    /// The local pad is latched by E-STOP like a browser.
+    @Test func eStopLatchesTheLocalPad() async throws {
+        let hub = await makeHub()
+        await hub.localTakeControl()
+        #expect(await hub.localDrive(throttle: 1, turn: 0) == .accepted)
+        await hub.emergencyStop()
+        #expect(await hub.localDrive(throttle: 1, turn: 0) == .eStopped)
+        #expect(await hub.localPole(.up) == .eStopped)
+        #expect(await hub.localDrive(throttle: 0, turn: 0) == .accepted)
+        #expect(await hub.localDrive(throttle: 1, turn: 0) == .accepted)
         await hub.stop()
     }
 
@@ -273,8 +350,15 @@ import Testing
         let hub = await makeHub()
         let (driver, _, _) = try await joined(hub, key: "d")
         driver.receive(#"{"type":"kickstand","action":"deploy"}"#)
+        // Parking latches like E-STOP: a held key's drive is ignored until a neutral drive.
+        driver.receive(driveJSON(1, 0))
         driver.receive(#"{"type":"pole","action":"up"}"#)
         try await eventually { await robot.kickstandCalls == [.deploy] }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await robot.lastDrive == (0, 0))
+        #expect(await robot.poleActions.contains(.up) == false)
+        driver.receive(driveJSON(0, 0))
+        driver.receive(#"{"type":"pole","action":"up"}"#)
         try await eventually { await robot.poleActions.contains(.up) }
         // Without refresh the pole stops after 600 ms.
         try await eventually(timeout: .seconds(2)) { await robot.poleActions.last == .stop }
@@ -310,6 +394,31 @@ import Testing
 
         transport.drop()
         try await eventually { media.calls.left.contains(id) }
+        await hub.stop()
+    }
+
+    /// A slow media engine doesn't hold up the same client's `stop`, and its `ice` still waits
+    /// for the `offer`.
+    @Test func stopDoesNotWaitForOwnOffer() async throws {
+        let media = FakeMedia()
+        media.setOfferDelay(.seconds(2))
+        let hub = await makeHub(media: media, config: HubConfig(requireCode: false, requireVideoForDriving: false))
+        let (driver, reader, _) = try await joined(hub, key: "d")
+        driver.receive(driveJSON(1, 0))
+        try await eventually { await robot.lastDrive.throttle == 0.6 }
+        driver.receive(#"{"type":"offer","sdp":"o1"}"#)
+        driver.receive(#"{"type":"ice","candidate":{"candidate":"c1","sdpMid":"0","sdpMLineIndex":0}}"#)
+        try await eventually { media.calls.offers.count == 1 }
+        let stops = await robot.stopCount
+        driver.receive(#"{"type":"stop"}"#)
+        try await eventually(timeout: .milliseconds(500), "stop while the offer is pending") {
+            await robot.stopCount > stops
+        }
+        _ = try await reader.next("estop", timeout: .milliseconds(200))
+        #expect(media.calls.candidates.isEmpty)
+        #expect(try await reader.next("answer", timeout: .seconds(4))["sdp"] as? String == "answer-for-o1")
+        try await eventually { media.calls.candidates.count == 1 }
+        #expect(media.calls.order == ["offer o1", "answered o1", "ice"])
         await hub.stop()
     }
 
@@ -355,6 +464,10 @@ import Testing
         driver.receive(driveJSON(1, 0))
         try await Task.sleep(for: .milliseconds(150))
         #expect(await robot.lastDrive.throttle == 0)
+        // The pole doesn't move without video either.
+        driver.receive(#"{"type":"pole","action":"up"}"#)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(!(await robot.poleActions.contains(.up)))
         await hub.stop()
     }
 

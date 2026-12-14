@@ -113,8 +113,9 @@ public actor WebServer {
         }
     }
 
-    /// Cancels the listeners and every open connection. WebSocket clients should be closed
-    /// through the hub first (`SessionHub.stop()`), so they get a close frame.
+    /// Cancels the listeners and every open connection, and makes a pending `start()` return.
+    /// WebSocket clients should be closed through the hub first (`SessionHub.stop()`), so they get
+    /// a close frame.
     public func stop() {
         running = false
         for index in slots.indices {
@@ -125,7 +126,8 @@ public actor WebServer {
         }
         for connection in openConnections.values { connection.cancel() }
         openConnections = [:]
-        publish()
+        // A pending `start()` returns now instead of waiting for listeners that were cancelled.
+        stateChanged()
     }
 
     public func statuses() -> [ListenerStatus] {

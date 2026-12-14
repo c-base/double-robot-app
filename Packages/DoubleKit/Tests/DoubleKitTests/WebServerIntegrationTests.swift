@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import os
 import Testing
 @testable import DoubleKit
 
@@ -52,13 +53,51 @@ import Testing
         #expect((certResponse as? HTTPURLResponse)?.statusCode == 404)
 
         // Raw requests, so nothing normalizes the path first.
-        #expect(try await rawRequest(port: port, "GET /../doublekit-secret.txt HTTP/1.1\r\nHost: x\r\n\r\n").hasPrefix("HTTP/1.1 404"))
-        #expect(try await rawRequest(port: port, "GET /%2e%2e/doublekit-secret.txt HTTP/1.1\r\nHost: x\r\n\r\n").hasPrefix("HTTP/1.1 404"))
+        #expect(try await rawRequest(port: port, "GET /../doublekit-secret.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").hasPrefix("HTTP/1.1 404"))
+        #expect(try await rawRequest(port: port, "GET /%2e%2e/doublekit-secret.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").hasPrefix("HTTP/1.1 404"))
         #expect(try await rawRequest(port: port, "BROKEN\r\n\r\n").hasPrefix("HTTP/1.1 400"))
-        #expect(try await rawRequest(port: port, "GET /ws HTTP/1.1\r\nHost: x\r\n\r\n").hasPrefix("HTTP/1.1 426"))
+        #expect(try await rawRequest(port: port, "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").hasPrefix("HTTP/1.1 426"))
         let crossSite = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nOrigin: https://evil.example\r\nUpgrade: websocket\r\n"
             + "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
         #expect(try await rawRequest(port: port, crossSite).hasPrefix("HTTP/1.1 403"))
+    }
+
+    /// DNS rebinding: a page on attacker.example (resolving to the iPad) sends Host and Origin
+    /// naming attacker.example. Refused for /ws and for everything else.
+    @Test func rebindingHostIsForbidden() async throws {
+        let (server, port, _) = try await startServer()
+        defer { Task { await server.stop() } }
+        let upgrade = "GET /ws HTTP/1.1\r\nHost: attacker.example:\(port)\r\nOrigin: http://attacker.example:\(port)\r\n"
+            + "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            + "Sec-WebSocket-Version: 13\r\n\r\n"
+        #expect(try await rawRequest(port: port, upgrade).hasPrefix("HTTP/1.1 403"))
+        #expect(try await rawRequest(port: port, "GET / HTTP/1.1\r\nHost: attacker.example:\(port)\r\n\r\n").hasPrefix("HTTP/1.1 403"))
+        #expect(try await rawRequest(port: port, "GET /healthz HTTP/1.1\r\n\r\n").hasPrefix("HTTP/1.1 403"))
+        // The ways people really reach the iPad still work.
+        for host in ["127.0.0.1:\(port)", "localhost:\(port)", "double-ipad.local:\(port)", "[::1]:\(port)"] {
+            #expect(try await rawRequest(port: port, "GET /healthz HTTP/1.1\r\nHost: \(host)\r\n\r\n").hasPrefix("HTTP/1.1 200"), "\(host)")
+        }
+    }
+
+    /// `stop()` while `start()` waits for its listeners: `start()` returns instead of hanging.
+    @Test func stopReleasesPendingStart() async throws {
+        let hub = SessionHub(robot: robot, config: HubConfig(requireCode: false), timings: .fast)
+        // The race needs stop() to land while the listener is still starting; retry until it does.
+        var caught = false
+        for _ in 0..<50 where !caught {
+            let server = WebServer(hub: hub, files: nil)
+            let returned = OSAllocatedUnfairLock(initialState: false)
+            Task {
+                await server.start([.init(port: 0, secure: false)])
+                returned.withLock { $0 = true }
+            }
+            while await server.statuses().isEmpty { await Task.yield() }
+            caught = await server.statuses().first?.state == .starting
+            await server.stop()
+            // Polled rather than awaited: a start() that never returns must fail the test, not hang it.
+            try await eventually(timeout: .seconds(2), "start() returning after stop()") { returned.withLock { $0 } }
+        }
+        #expect(caught, "stop() never ran while a listener was starting")
     }
 
     @Test func webSocketJoinDriveAndCloseStopsRobot() async throws {

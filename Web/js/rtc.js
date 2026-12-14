@@ -76,8 +76,9 @@ export class RtcSession {
   #offerFailures = 0;
   #answerTimer = 0;
   // Offers sent on this socket that haven't had an answer or media error yet. The server
-  // replies to every offer in order, so a reply that arrives while a newer offer is still
-  // outstanding belongs to an older peer connection and is dropped.
+  // replies to every offer exactly once, in order, so a reply that arrives while a newer offer
+  // is still outstanding belongs to an older peer connection and is dropped. Only a new socket
+  // (`resetSignaling` on `welcome`) resets it.
   #outstandingOffers = 0;
 
   /**
@@ -181,7 +182,8 @@ export class RtcSession {
       this.#answerTimer = setTimeout(() => {
         if (gen !== this.#gen || pc.signalingState !== 'have-local-offer') return;
         console.warn('[rtc] no answer, starting over');
-        this.#outstandingOffers = 0;
+        // Keep counting this offer: the server answers every offer in order, so its late
+        // answer must still be recognized as stale and not be applied to the new peer.
         this.#state('reconnecting');
         this.restart();
       }, ANSWER_TIMEOUT_MS);

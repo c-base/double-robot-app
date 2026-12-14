@@ -156,12 +156,15 @@ final class FakeMedia: MediaSignaling, @unchecked Sendable {
         var candidates: [(ClientID, IceCandidate?)] = []
         var left: [ClientID] = []
         var drivers: [ClientID?] = []
+        /// offer start/end and candidates, in the order the engine saw them.
+        var order: [String] = []
     }
 
     let events: AsyncStream<MediaEvent>
     private let sink: AsyncStream<MediaEvent>.Continuation
     private let state = OSAllocatedUnfairLock(initialState: Calls())
     private let failure = OSAllocatedUnfairLock<MediaError?>(initialState: nil)
+    private let offerDelay = OSAllocatedUnfairLock<Duration>(initialState: .zero)
 
     init() {
         (events, sink) = AsyncStream.makeStream(of: MediaEvent.self)
@@ -171,17 +174,29 @@ final class FakeMedia: MediaSignaling, @unchecked Sendable {
 
     func failNextOffers(with error: MediaError?) { failure.withLock { $0 = error } }
 
+    /// Makes `handleOffer` take this long, like an engine busy on the main actor.
+    func setOfferDelay(_ delay: Duration) { offerDelay.withLock { $0 = delay } }
+
     func emit(_ event: MediaEvent) { sink.yield(event) }
 
     func handleOffer(client: ClientID, sdp: String) async throws -> String {
-        state.withLock { $0.offers.append(client) }
+        state.withLock {
+            $0.offers.append(client)
+            $0.order.append("offer \(sdp)")
+        }
+        let delay = offerDelay.withLock { $0 }
+        if delay > .zero { try? await Task.sleep(for: delay) }
+        state.withLock { $0.order.append("answered \(sdp)") }
         if let error = failure.withLock({ $0 }) { throw error }
         sink.yield(.localCandidate(client, IceCandidate(candidate: "candidate:1 1 udp 1 10.0.0.1 5000 typ host", sdpMid: "0", sdpMLineIndex: 0)))
         return "answer-for-\(sdp)"
     }
 
     func handleRemoteCandidate(client: ClientID, candidate: IceCandidate?) async {
-        state.withLock { $0.candidates.append((client, candidate)) }
+        state.withLock {
+            $0.candidates.append((client, candidate))
+            $0.order.append("ice")
+        }
     }
 
     func clientDidLeave(_ client: ClientID) async {

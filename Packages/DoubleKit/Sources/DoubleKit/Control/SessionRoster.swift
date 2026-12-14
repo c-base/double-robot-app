@@ -8,7 +8,9 @@
 ///   socket timed out) replaces that member, and inherits the driver role if it had it.
 /// - `takeControl` is immediate when `allowTakeover` is on or nobody drives.
 /// - With `requireCode`, a wrong code is rejected; 5 wrong codes from one address within
-///   60 s lock that address out for the rest of the window.
+///   60 s lock that address out for the rest of the window. More than 20 wrong codes within 60 s
+///   from all addresses together (an attacker with many addresses) refuse every code-checked join,
+///   right code or not, for the next 60 s.
 public struct SessionRoster: Sendable {
     public typealias Instant = ContinuousClock.Instant
 
@@ -44,12 +46,17 @@ public struct SessionRoster: Sendable {
 
     public var reclaimGrace: Duration
     public var maxCodeFailures = 5
+    /// Wrong codes from all addresses together within `codeFailureWindow` before every attempt
+    /// is refused.
+    public var maxGlobalCodeFailures = 20
     public var codeFailureWindow: Duration = .seconds(60)
     /// Members in join order.
     public private(set) var members: [Member] = []
     public private(set) var driverID: ClientID?
     private var reclaimTicket: (clientKey: String, until: Instant)?
     private var codeFailures: [String: [Instant]] = [:]
+    private var globalCodeFailures: [Instant] = []
+    private var codeEntryLockedUntil: Instant?
 
     public init(reclaimGrace: Duration = .seconds(15)) {
         self.reclaimGrace = reclaimGrace
@@ -72,15 +79,19 @@ public struct SessionRoster: Sendable {
         access: Access, remoteAddress: String? = nil, now: Instant
     ) -> JoinResult {
         if access.requireCode {
+            pruneCodeFailures(now: now)
+            if codeEntryLocked(now: now) { return .rejected(.badCode) }
             let key = remoteAddress ?? "?"
-            var failures = (codeFailures[key] ?? []).filter { now - $0 < codeFailureWindow }
-            if failures.count >= maxCodeFailures {
-                codeFailures[key] = failures
-                return .rejected(.badCode)
-            }
+            var failures = codeFailures[key] ?? []
+            if failures.count >= maxCodeFailures { return .rejected(.badCode) }
             guard let code, !access.code.isEmpty, code == access.code else {
                 failures.append(now)
                 codeFailures[key] = failures
+                globalCodeFailures.append(now)
+                if globalCodeFailures.count > maxGlobalCodeFailures {
+                    codeEntryLockedUntil = now + codeFailureWindow
+                    globalCodeFailures = []
+                }
                 return .rejected(.badCode)
             }
             codeFailures[key] = nil
@@ -105,6 +116,23 @@ public struct SessionRoster: Sendable {
             change = setDriver(id, reason: .joined)
         }
         return .accepted(role: id == driverID ? .driver : .viewer, change: change, replaced: replaced)
+    }
+
+    /// `true` while too many wrong codes (from all addresses) arrived within `codeFailureWindow`:
+    /// every code-checked join is refused.
+    public func codeEntryLocked(now: Instant) -> Bool {
+        codeEntryLockedUntil.map { now < $0 } ?? false
+    }
+
+    /// Forgets failures older than the window, and addresses left without any.
+    private mutating func pruneCodeFailures(now: Instant) {
+        let window = codeFailureWindow
+        globalCodeFailures.removeAll { now - $0 >= window }
+        if let until = codeEntryLockedUntil, now >= until { codeEntryLockedUntil = nil }
+        for (key, times) in codeFailures {
+            let recent = times.filter { now - $0 < window }
+            codeFailures[key] = recent.isEmpty ? nil : recent
+        }
     }
 
     /// Adds the iPad's own debug pad as a member (no code check). No-op if present.

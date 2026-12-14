@@ -142,6 +142,69 @@ import Testing
         #expect(s.tick(now: ms(250)) == .stopped)  // needs fresh input
     }
 
+    @Test func eStopLatchesUntilNeutralDrive() {
+        var s = safety()
+        _ = s.drive(from: driver, throttle: 1, turn: 0, now: t0)
+        _ = s.pole(from: driver, action: .up, now: t0)
+        #expect(!s.tick(now: ms(50)).isStopped)
+
+        s.eStop()
+        #expect(s.output == .stopped)
+        #expect(s.eStopped)
+        // The driver's browser hasn't seen the stop yet and keeps sending the held key.
+        #expect(s.drive(from: driver, throttle: 1, turn: 0, now: ms(60)) == .eStopped)
+        #expect(s.pole(from: driver, action: .up, now: ms(60)) == .eStopped)
+        #expect(s.tick(now: ms(100)) == .stopped)
+        #expect(s.drive(from: driver, throttle: 0.2, turn: -0.1, now: ms(110)) == .eStopped)
+        #expect(s.tick(now: ms(150)) == .stopped)
+        // Pole stop still goes through.
+        #expect(s.pole(from: driver, action: .stop, now: ms(160)) == .accepted)
+
+        // Released: a neutral drive re-arms, and the next press drives.
+        #expect(s.drive(from: driver, throttle: 0, turn: 0, now: ms(200)) == .accepted)
+        #expect(!s.eStopped)
+        #expect(s.tick(now: ms(250)) == .stopped)
+        #expect(s.drive(from: driver, throttle: 1, turn: 0, now: ms(260)) == .accepted)
+        #expect(s.tick(now: ms(300)).throttle == 0.6)
+        #expect(s.pole(from: driver, action: .up, now: ms(300)) == .accepted)
+    }
+
+    @Test func eStopLatchIsClearedByDriverChangeOnly() {
+        var s = safety()
+        s.eStop()
+        s.setDriver(driver)  // same driver: still latched
+        #expect(s.drive(from: driver, throttle: 1, turn: 0, now: t0) == .eStopped)
+        s.setDriver("other")
+        #expect(!s.eStopped)
+        #expect(s.drive(from: "other", throttle: 1, turn: 0, now: t0) == .accepted)
+        // allStop alone (driver handoff, robot disconnect) doesn't latch.
+        s.allStop()
+        #expect(s.drive(from: "other", throttle: 1, turn: 0, now: ms(10)) == .accepted)
+    }
+
+    @Test func videoLossStopsAndGatesThePole() {
+        var s = DriveSafety(limits: DriveLimits(acceleration: 1000, requireVideo: true))
+        s.setDriver(driver, mediaState: .connected)
+        #expect(s.pole(from: driver, action: .up, now: t0) == .accepted)
+        #expect(s.tick(now: ms(50)).pole == .up)
+
+        s.updateMedia(.disconnected, for: driver)
+        #expect(s.output.pole == .stop)
+        #expect(s.tick(now: ms(100)).pole == .stop)
+        // Refreshing the held pole button without video doesn't move it again.
+        #expect(s.pole(from: driver, action: .up, now: ms(200)) == .videoRequired)
+        #expect(s.tick(now: ms(250)).pole == .stop)
+        #expect(s.pole(from: driver, action: .stop, now: ms(260)) == .accepted)
+
+        // Turning requireVideo on while the pole moves without video stops it too.
+        var t = DriveSafety(limits: DriveLimits(acceleration: 1000))
+        t.setDriver(driver, mediaState: nil)
+        _ = t.pole(from: driver, action: .down, now: t0)
+        #expect(t.tick(now: ms(50)).pole == .down)
+        t.limits.requireVideo = true
+        #expect(t.tick(now: ms(100)).pole == .stop)
+    }
+
     @Test func localPadIsExemptFromVideo() {
         var s = DriveSafety(limits: DriveLimits(acceleration: 1000, requireVideo: true))
         s.setDriver(.localPad, videoExempt: true)

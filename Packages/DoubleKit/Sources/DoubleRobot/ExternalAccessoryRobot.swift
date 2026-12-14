@@ -140,7 +140,7 @@ public final class ExternalAccessoryRobot: RobotController {
     public func retractKickstand() async {
         guard !shuttingDown else { return }
         if connection != nil, !link.canDrive {
-            note("retracting kickstand before the robot reported firmware > 0")
+            note("kickstand retract ignored: the robot hasn't reported firmware > 0")
         }
         enqueue(link.retractKickstand(now: clock.now))
     }
@@ -196,7 +196,9 @@ public final class ExternalAccessoryRobot: RobotController {
         let proxy = StreamProxy(owner: self)
         for stream in [input, output] as [Stream] {
             stream.delegate = proxy
-            stream.schedule(in: .main, forMode: .default)
+            // .common, not .default: the main run loop runs in tracking mode while a scroll view
+            // or gesture is active, and the streams must keep flowing then.
+            stream.schedule(in: .main, forMode: .common)
             stream.open()
         }
         connection = Connection(accessory: accessory, session: session, input: input, output: output, proxy: proxy)
@@ -214,7 +216,7 @@ public final class ExternalAccessoryRobot: RobotController {
         for stream in [connection.input, connection.output] as [Stream] {
             stream.delegate = nil
             stream.close()
-            stream.remove(from: .main, forMode: .default)
+            stream.remove(from: .main, forMode: .common)
         }
         self.connection = nil
         outQueue = []

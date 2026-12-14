@@ -259,6 +259,9 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
     case status(StatusPayload)
     case pong(t: Double)
     case error(code: ErrorCode, message: String)
+    /// Someone pressed E-STOP (`by` is a client id or `local-ipad`). Sent to every joined client.
+    /// The robot stays stopped until the driver sends a neutral drive.
+    case estop(by: ClientID, byName: String?)
 
     public struct Welcome: Sendable, Equatable {
         public var v: Int
@@ -302,7 +305,7 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
 
     private enum CodingKeys: String, CodingKey {
         case type, v, clientId, role, iceServers, secure, limits, server, status, sdp, candidate, driverId,
-            driverName, reason, robot, ipad, session, ts, t, code, message
+            driverName, reason, robot, ipad, session, ts, t, code, message, by, byName
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -343,6 +346,10 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
             try c.encode("error", forKey: .type)
             try c.encode(code, forKey: .code)
             try c.encode(message, forKey: .message)
+        case .estop(let by, let byName):
+            try c.encode("estop", forKey: .type)
+            try c.encode(by, forKey: .by)
+            try c.encodeIfPresent(byName, forKey: .byName)
         }
     }
 

@@ -24,8 +24,35 @@ public enum WebSocketHandshake {
         guard let key = request.header("Sec-WebSocket-Key"), Data(base64Encoded: key)?.count == 16 else {
             return .failure(HTTPResponseError(.error(400)))
         }
-        guard originAllowed(request) else { return .failure(HTTPResponseError(.error(403))) }
+        guard hostAllowed(request), originAllowed(request) else { return .failure(HTTPResponseError(.error(403))) }
         return .success(key)
+    }
+
+    /// Blocks DNS rebinding: an attacker's name that resolves to the iPad would pass the origin
+    /// check (Origin and Host both name the attacker), so the `Host` header must name the iPad
+    /// the way people actually reach it: an IP literal (IPv4, or IPv6 in brackets), `localhost`,
+    /// or a `.local` (Bonjour) name. The server applies this to every request, not just `/ws`.
+    public static func hostAllowed(_ request: HTTPRequest) -> Bool {
+        guard let header = request.header("Host") else { return false }
+        let trimmed = String(header.trimmingASCIIWhitespace())
+        guard let host = hostname(fromHostHeader: trimmed), !host.isEmpty else { return false }
+        if trimmed.hasPrefix("[") { return isIPv6Literal(host) }
+        return host == "localhost" || host.hasSuffix(".local") || isIPv4Literal(host)
+    }
+
+    /// Dotted-quad IPv4, e.g. `192.168.1.20`.
+    static func isIPv4Literal(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.allSatisfy { part in
+            (1...3).contains(part.count) && part.allSatisfy { $0.isASCII && $0.isNumber } && Int(part)! <= 255
+        }
+    }
+
+    /// The text inside `[...]`: hex groups and colons, maybe an embedded IPv4 and a zone id.
+    static func isIPv6Literal(_ host: String) -> Bool {
+        let address = host.split(separator: "%", maxSplits: 1).first.map(String.init) ?? ""
+        guard address.contains(":"), address.count <= 45 else { return false }
+        return address.allSatisfy { $0 == ":" || $0 == "." || $0.isHexDigit }
     }
 
     /// Blocks cross-site WebSocket hijacking: a browser `Origin` must name the same host as the

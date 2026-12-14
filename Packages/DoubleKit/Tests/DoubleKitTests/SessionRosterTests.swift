@@ -108,6 +108,35 @@ import Testing
         #expect(join(&roster, "x6", code: "1234", access: coded, remote: "10.0.0.66", at: .seconds(70)) != .rejected(.badCode))
     }
 
+    @Test func manyWrongCodesFromManyAddressesLockEveryone() {
+        var roster = SessionRoster()
+        // 21 wrong codes from 21 addresses: none of them hits the per-address limit.
+        for i in 0...20 {
+            #expect(join(&roster, ClientID("x\(i)"), code: "0000", access: coded, remote: "10.0.1.\(i)", at: .seconds(Double(i))) == .rejected(.badCode))
+        }
+        #expect(roster.codeEntryLocked(now: t0 + .seconds(21)))
+        // Locked for 60 s: even the right code from a fresh address is refused.
+        #expect(join(&roster, "y", code: "1234", access: coded, remote: "10.0.2.1", at: .seconds(25)) == .rejected(.badCode))
+        #expect(join(&roster, "y", code: "1234", access: coded, remote: "10.0.2.1", at: .seconds(79)) == .rejected(.badCode))
+        // Joins without a code check aren't affected.
+        #expect(join(&roster, "z", access: open, at: .seconds(30)) != .rejected(.badCode))
+        // Afterwards the right code works again.
+        #expect(!roster.codeEntryLocked(now: t0 + .seconds(81)))
+        #expect(join(&roster, "y", code: "1234", access: coded, remote: "10.0.2.1", at: .seconds(81)) != .rejected(.badCode))
+    }
+
+    @Test func twentyWrongCodesAMinuteDontLock() {
+        var roster = SessionRoster()
+        for i in 0..<20 {
+            _ = join(&roster, ClientID("x\(i)"), code: "0000", access: coded, remote: "10.0.1.\(i)", at: .seconds(Double(i)))
+        }
+        #expect(!roster.codeEntryLocked(now: t0 + .seconds(20)))
+        // Old failures age out of the window, so a slow trickle never locks.
+        _ = join(&roster, "late", code: "0000", access: coded, remote: "10.0.3.1", at: .seconds(65))
+        #expect(!roster.codeEntryLocked(now: t0 + .seconds(65)))
+        #expect(join(&roster, "y", code: "1234", access: coded, remote: "10.0.2.1", at: .seconds(66)) != .rejected(.badCode))
+    }
+
     @Test func localPad() {
         var roster = SessionRoster()
         _ = join(&roster, "a")

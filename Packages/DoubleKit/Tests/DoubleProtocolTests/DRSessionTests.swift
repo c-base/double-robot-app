@@ -96,6 +96,22 @@ private func ack(for command: RobotCommand) -> [UInt8] {
         #expect(packets(s.tick(now: ms(350)).bytes) == [RobotCommand.poleStop.packet])
     }
 
+    @Test func fireAndForgetPoleSpeedCancelsPendingPoleRetries() {
+        var s = DRSession()
+        _ = s.send(.poleUp, now: t0)
+        _ = s.send(.poleSpeed(0), now: ms(10))
+        #expect(s.pendingCommands.isEmpty)
+        // A late poleUp retry would undo the poleSpeed(0).
+        #expect(s.tick(now: ms(300)).bytes.isEmpty)
+    }
+
+    @Test func countsReceivedPacketsIncludingAcks() {
+        var s = DRSession()
+        _ = s.send(.poleUp, now: t0)
+        _ = s.receive(ack(for: .poleUp) + DRPacket(ack: .request, command: 0x0f).encoded() + [0xff, 0x00])
+        #expect(s.packetsReceived == 2)
+    }
+
     @Test func kickstandAndTravelGroups() {
         var s = DRSession()
         _ = s.send(.deployKickstand, now: t0)

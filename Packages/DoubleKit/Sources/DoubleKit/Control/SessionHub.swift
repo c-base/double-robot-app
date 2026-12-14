@@ -2,9 +2,12 @@ import Foundation
 
 /// Routes control messages between clients, the robot (through `DriveLoop`) and the media engine.
 ///
-/// - Each client is served by `serve(_:secure:)`, one serial loop per client, so an `offer` is
-///   handled before that client's `ice`. The hub never waits on a socket: replies go into the
-///   client's FIFO outbox.
+/// - Each client is served by `serve(_:secure:)`, one serial loop per client. `offer` and `ice`
+///   go to a second serial queue per client, so an `offer` is still handled before that client's
+///   `ice`, but a slow media engine never delays the client's `stop` or `drive`. The hub never
+///   waits on a socket: replies go into the client's FIFO outbox.
+/// - `stop` from anyone (and the app's `emergencyStop()`) latches: the robot stays stopped until
+///   the driver sends a neutral drive, and every client gets an `estop` message.
 /// - The hub is an actor and actors are reentrant: every handler re-checks that the client is
 ///   still there (and still the driver) after each `await`.
 /// - Status goes to every joined client at 2 Hz and whenever it changes.
@@ -42,6 +45,7 @@ public actor SessionHub {
     private var backgroundTasks: [Task<Void, Never>] = []
     private var mediaConsumer: Task<Void, Never>?
     private var clientCounter = 0
+    private var lockoutLogged = false
 
     /// Events for the app UI. One consumer; the oldest events are dropped if it falls behind.
     public nonisolated let events: AsyncStream<HubEvent>
@@ -217,7 +221,9 @@ public actor SessionHub {
         return .accepted
     }
 
-    /// All-stop from the app (E-STOP button, app leaving `.active`). The driver keeps the role.
+    /// All-stop from the app (E-STOP button, app leaving `.active`). The driver keeps the role, but
+    /// drive and pole moves are ignored until the driver sends a neutral drive (releases the
+    /// controls). Every client gets `estop` with `by: "local-ipad"`.
     public func emergencyStop() async {
         await emergencyStop(by: nil)
     }
@@ -230,9 +236,19 @@ public actor SessionHub {
             transport.close(code: HubCloseCode.serverStopping, reason: "server not running")
             return
         }
-        for await text in transport.inbound {
-            await handle(text, from: id)
+        // offer/ice run on their own serial queue: the media engine can take a while to answer,
+        // and this client's `stop` and `drive` mustn't wait behind it.
+        let (mediaQueue, mediaSink) = AsyncStream.makeStream(of: ClientMessage.self)
+        Task { [weak self] in
+            for await message in mediaQueue {
+                guard let self else { return }
+                await self.handleMedia(message, from: id)
+            }
         }
+        for await text in transport.inbound {
+            if let deferred = await handle(text, from: id) { mediaSink.yield(deferred) }
+        }
+        mediaSink.finish()
         await clientGone(id)
     }
 
@@ -245,8 +261,10 @@ public actor SessionHub {
         return id
     }
 
-    private func handle(_ text: String, from id: ClientID) async {
-        guard var connection = connections[id] else { return }
+    /// Handles one message. Returns `offer`/`ice` instead of handling them; the caller queues them
+    /// for `handleMedia`.
+    private func handle(_ text: String, from id: ClientID) async -> ClientMessage? {
+        guard var connection = connections[id] else { return nil }
         connection.lastSeen = .now
         connections[id] = connection
 
@@ -256,17 +274,17 @@ public actor SessionHub {
         } catch {
             send(.error(code: .badMessage, message: "invalid message"), to: id)
             if !connection.joined { await disconnect(id, code: HubCloseCode.badMessage, reason: "invalid message") }
-            return
+            return nil
         }
 
         guard connection.joined else {
             guard case .join(let join) = message else {
                 send(.error(code: .badMessage, message: "the first message must be join"), to: id)
                 await disconnect(id, code: HubCloseCode.badMessage, reason: "join first")
-                return
+                return nil
             }
             await handleJoin(join, from: id)
-            return
+            return nil
         }
 
         switch message {
@@ -275,14 +293,14 @@ public actor SessionHub {
         case .ping(let t):
             send(.pong(t: t), to: id)
         case .drive(let throttle, let turn):
-            guard checkDriver(id), checkRobot(id) else { return }
+            guard checkDriver(id), checkRobot(id) else { return nil }
             let result = await driveLoop.drive(from: id, throttle: throttle, turn: turn)
             eventSink.yield(.driveInput(DriveInput(from: id, throttle: throttle, turn: turn, result: result)))
         case .pole(let action):
-            guard checkDriver(id), checkRobot(id) else { return }
+            guard checkDriver(id), checkRobot(id) else { return nil }
             _ = await driveLoop.pole(from: id, action: action)
         case .kickstand(let action):
-            guard checkDriver(id), checkRobot(id) else { return }
+            guard checkDriver(id), checkRobot(id) else { return nil }
             await kickstand(action)
         case .stop:
             await emergencyStop(by: id)
@@ -297,10 +315,22 @@ public actor SessionHub {
             }
         case .releaseControl:
             if let change = roster.releaseControl(id) { await applyDriverChange(change) }
+        case .offer, .ice:
+            return message
+        }
+        return nil
+    }
+
+    /// `offer` and `ice`, in the client's order, on the client's media queue.
+    private func handleMedia(_ message: ClientMessage, from id: ClientID) async {
+        guard connections[id]?.joined == true else { return }
+        switch message {
         case .offer(let sdp):
             await handleOffer(sdp, from: id)
         case .ice(let candidate):
             await media?.handleRemoteCandidate(client: id, candidate: candidate)
+        default:
+            break
         }
     }
 
@@ -318,6 +348,11 @@ public actor SessionHub {
         )
         switch result {
         case .rejected(let code):
+            let locked = roster.codeEntryLocked(now: .now)
+            if locked && !lockoutLogged {
+                eventSink.yield(.error("too many wrong access codes; every code attempt is refused for up to \(roster.codeFailureWindow)"))
+            }
+            lockoutLogged = locked
             send(.error(code: code, message: "wrong access code"), to: id)
             await disconnect(id, code: HubCloseCode.badCode, reason: "wrong access code")
         case .accepted(let role, let change, let replaced):
@@ -390,7 +425,8 @@ public actor SessionHub {
     private func kickstand(_ action: KickstandAction) async {
         switch action {
         case .deploy:
-            await driveLoop.allStop()
+            // Latched like E-STOP: the driver releases the controls before driving again.
+            await driveLoop.eStop()
             await robot.deployKickstand()
         case .retract:
             await robot.retractKickstand()
@@ -399,7 +435,13 @@ public actor SessionHub {
 
     private func emergencyStop(by id: ClientID?) async {
         eventSink.yield(.emergencyStop(by: id))
-        await driveLoop.allStop()
+        let by = id ?? .localPad
+        let byName = roster.member(by)?.name ?? (by == .localPad ? "iPad" : nil)
+        await driveLoop.eStop()
+        let text = ServerMessage.estop(by: by, byName: byName).jsonText()
+        for connection in connections.values where connection.joined {
+            connection.transport.send(text)
+        }
     }
 
     /// `true` if `id` drives; otherwise sends a (rate-limited) `not_driver`.

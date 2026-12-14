@@ -15,7 +15,8 @@ struct ConnectionContext: Sendable {
 /// (`Connection: close`), or upgrades `/ws` and hands the socket to the hub until it closes.
 ///
 /// Routes: `/ws` (WebSocket), `/healthz` (`ok`), `/cert` (the server certificate, DER, if
-/// configured), everything else from `StaticFiles`.
+/// configured), everything else from `StaticFiles`. A `Host` that isn't an IP literal,
+/// `localhost` or a `.local` name gets 403 (DNS rebinding).
 actor HTTPConnection {
     private let connection: NWConnection
     private let secure: Bool
@@ -78,6 +79,11 @@ actor HTTPConnection {
 
     private func route(_ request: HTTPRequest, leftover: [UInt8]) async throws {
         let isHead = request.method == "HEAD"
+        // DNS rebinding: only answer requests addressed to an IP, localhost or a .local name.
+        guard WebSocketHandshake.hostAllowed(request) else {
+            try await respond(.error(403), head: isHead)
+            return
+        }
         switch request.path {
         case "/ws":
             try await upgrade(request, leftover: leftover)

@@ -57,6 +57,43 @@ import Testing
         #expect(error.response.status == 403)
     }
 
+    @Test(arguments: [
+        ("192.168.1.50:8443", true),
+        ("192.168.1.50", true),
+        ("localhost:8080", true),
+        ("LOCALHOST", true),
+        ("[::1]:8443", true),
+        ("[fe80::1%25en0]:8443", true),
+        ("double-ipad.local:8443", true),
+        ("Double-iPad.local.:8443", true),
+        ("attacker.example:8080", false),   // DNS rebinding: attacker's name, iPad's address
+        ("attacker.example", false),
+        ("192.168.1.50.attacker.example", false),
+        ("localhost.attacker.example", false),
+        ("1.2.3", false),
+        ("256.1.1.1", false),
+        ("[attacker.example]", false),
+        ("", false),
+    ])
+    func hostCheck(host: String, allowed: Bool) {
+        #expect(WebSocketHandshake.hostAllowed(upgradeRequest(host: host)) == allowed)
+    }
+
+    @Test func dnsRebindingIsForbidden() {
+        // Origin and Host agree, so the origin check alone lets this through.
+        let request = upgradeRequest(origin: "http://attacker.example:8080", host: "attacker.example:8080")
+        #expect(WebSocketHandshake.originAllowed(request))
+        guard case .failure(let error) = WebSocketHandshake.validate(request) else {
+            Issue.record("expected failure")
+            return
+        }
+        #expect(error.response.status == 403)
+        // No Host at all is refused too.
+        var noHost = upgradeRequest()
+        noHost.headers.removeAll { $0.name == "Host" }
+        #expect(!WebSocketHandshake.hostAllowed(noHost))
+    }
+
     @Test func wrongVersionIs426() {
         guard case .failure(let error) = WebSocketHandshake.validate(upgradeRequest(version: "8")) else {
             Issue.record("expected failure")
