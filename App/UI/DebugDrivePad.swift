@@ -41,10 +41,30 @@ struct DebugDrivePad: View {
             HStack(alignment: .center, spacing: 16) {
                 Joystick(armed: armed, stops: stops, hub: hub)
                 VStack(spacing: 8) {
-                    HoldButton(title: "Pole ▲", armed: armed, stops: stops) { pressed in
+                    HoldButton(
+                        title: "Pole ▲", armed: armed, stops: stops,
+                        // A fresh press is a deliberate input: if an E-STOP is latched, re-arm it
+                        // with a neutral drive (as a new joystick touch does), then move.
+                        first: { [hub] in
+                            if await hub.localPole(.up) == .eStopped {
+                                await hub.localDrive(throttle: 0, turn: 0)
+                                await hub.localPole(.up)
+                            }
+                        }
+                    ) { pressed in
                         await hub.localPole(pressed ? .up : .stop)
                     }
-                    HoldButton(title: "Pole ▼", armed: armed, stops: stops) { pressed in
+                    HoldButton(
+                        title: "Pole ▼", armed: armed, stops: stops,
+                        // A fresh press is a deliberate input: if an E-STOP is latched, re-arm it
+                        // with a neutral drive (as a new joystick touch does), then move.
+                        first: { [hub] in
+                            if await hub.localPole(.down) == .eStopped {
+                                await hub.localDrive(throttle: 0, turn: 0)
+                                await hub.localPole(.down)
+                            }
+                        }
+                    ) { pressed in
                         await hub.localPole(pressed ? .down : .stop)
                     }
                     HStack(spacing: 8) {
@@ -185,6 +205,8 @@ private struct HoldButton: View {
     let armed: Bool
     /// `AppModel.emergencyStopCount`: a change stops the repeats.
     let stops: Int
+    /// Sent once at the start of each new press, before the first repeat.
+    var first: (@MainActor () async -> Void)? = nil
     let action: @MainActor (Bool) async -> Void
     /// `true` while a finger is down; resets when the gesture ends or is cancelled.
     @GestureState private var pressed = false
@@ -205,6 +227,7 @@ private struct HoldButton: View {
                 guard armed else { return }
                 sender.start(
                     every: .milliseconds(200),
+                    first: first,
                     repeat: { [action] in await action(true) },
                     final: { [action] in await action(false) }
                 )

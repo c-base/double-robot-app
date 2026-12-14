@@ -47,7 +47,11 @@ struct StatusHUD: View {
             return text
         }
         if let input = model.driveInput, input.result != .accepted, input.throttle != 0 || input.turn != 0 {
-            return input.result == .videoRequired ? "blocked: no video" : "blocked: not driver"
+            switch input.result {
+            case .videoRequired: return "blocked: no video"
+            case .eStopped: return "blocked: E-STOP (release to re-arm)"
+            default: return "blocked: not driver"
+            }
         }
         return nil
     }
