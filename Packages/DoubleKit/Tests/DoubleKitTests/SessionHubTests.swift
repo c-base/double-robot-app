@@ -1,0 +1,440 @@
+import Foundation
+import Testing
+@testable import DoubleKit
+
+@Suite(.timeLimit(.minutes(1))) struct SessionHubTests {
+    let robot = FakeRobot()
+
+    private func makeHub(
+        media: FakeMedia? = nil, config: HubConfig = HubConfig(requireCode: false),
+        timings: HubTimings = .fast
+    ) async -> SessionHub {
+        let hub = SessionHub(robot: robot, media: media, config: config, timings: timings) {
+            IPadStatus(battery: 0.9, charging: true, thermal: .nominal)
+        }
+        await hub.start()
+        return hub
+    }
+
+    /// Connects a fake client and serves it in the background.
+    private func connect(_ hub: SessionHub, secure: Bool = true) -> (FakeTransport, ClientReader) {
+        let transport = FakeTransport()
+        Task { await hub.serve(transport, secure: secure) }
+        return (transport, ClientReader(transport))
+    }
+
+    private func joined(
+        _ hub: SessionHub, key: String, wantControl: Bool = true, name: String? = nil, secure: Bool = true
+    ) async throws -> (FakeTransport, ClientReader, JSONObject) {
+        let (transport, reader) = connect(hub, secure: secure)
+        transport.receive(joinJSON(key: key, wantControl: wantControl, name: name))
+        let welcome = try await reader.next("welcome")
+        return (transport, reader, welcome)
+    }
+
+    @Test func joinGetsWelcome() async throws {
+        let hub = await makeHub()
+        let (_, _, welcome) = try await joined(hub, key: "k1", name: "Ann", secure: true)
+        #expect(welcome["v"] as? Int == 1)
+        #expect(welcome["role"] as? String == "driver")
+        #expect(welcome["secure"] as? Bool == true)
+        let limits = try #require(welcome["limits"] as? JSONObject)
+        #expect(limits["driveHz"] as? Int == 20)
+        #expect(limits["driveTimeoutMs"] as? Int == 400)
+        #expect(limits["maxSpeed"] as? Double == 0.6)
+        let status = try #require(welcome["status"] as? JSONObject)
+        let session = try #require(status["session"] as? JSONObject)
+        #expect(session["driverId"] as? String == welcome["clientId"] as? String)
+        #expect(session["clients"] as? Int == 1)
+        let ipad = try #require(status["ipad"] as? JSONObject)
+        #expect(ipad["battery"] as? Double == 0.9)
+
+        let (_, _, second) = try await joined(hub, key: "k2", secure: false)
+        #expect(second["role"] as? String == "viewer")
+        #expect(second["secure"] as? Bool == false)
+        await hub.stop()
+    }
+
+    @Test func wrongCodeIsRejectedAndClosed() async throws {
+        let hub = await makeHub(config: HubConfig(requireCode: true, accessCode: "4321"))
+        let (transport, reader) = connect(hub)
+        transport.receive(joinJSON(key: "k", code: "0000"))
+        let error = try await reader.next("error")
+        #expect(error["code"] as? String == "bad_code")
+        try await eventually { transport.closeCode == HubCloseCode.badCode }
+        #expect(reader.pending("welcome").isEmpty)
+
+        let (ok, okReader) = connect(hub)
+        ok.receive(joinJSON(key: "k2", code: "4321"))
+        _ = try await okReader.next("welcome")
+        await hub.stop()
+    }
+
+    @Test func firstMessageMustBeJoin() async throws {
+        let hub = await makeHub()
+        let (transport, reader) = connect(hub)
+        transport.receive(#"{"type":"ping","t":1}"#)
+        #expect(try await reader.next("error")["code"] as? String == "bad_message")
+        try await eventually { transport.closeCode == HubCloseCode.badMessage }
+
+        let (garbage, garbageReader) = connect(hub)
+        garbage.receive("{nope")
+        #expect(try await garbageReader.next("error")["code"] as? String == "bad_message")
+        try await eventually { garbage.closeCode == HubCloseCode.badMessage }
+        await hub.stop()
+    }
+
+    @Test func pingPongAndBadMessageAfterJoin() async throws {
+        let hub = await makeHub()
+        let (transport, reader, _) = try await joined(hub, key: "k")
+        transport.receive(#"{"type":"ping","t":1234.5}"#)
+        #expect(try await reader.next("pong")["t"] as? Double == 1234.5)
+        transport.receive(#"{"type":"warp"}"#)
+        #expect(try await reader.next("error")["code"] as? String == "bad_message")
+        #expect(transport.closeCode == nil)  // joined clients stay connected
+        await hub.stop()
+    }
+
+    @Test func driverDrivesScaledAndDisconnectStops() async throws {
+        let hub = await makeHub()
+        let (driver, _, _) = try await joined(hub, key: "d")
+        let (_, viewerReader, _) = try await joined(hub, key: "v", wantControl: false)
+
+        driver.receive(driveJSON(1, -1))
+        try await eventually("scaled drive") {
+            let drive = await robot.lastDrive
+            return drive.throttle == 0.6 && drive.turn == -0.7
+        }
+
+        let stopsBefore = await robot.stopCount
+        driver.drop()
+        try await eventually("robot stopped") { await robot.stopCount > stopsBefore }
+        #expect(await robot.lastDrive == (0, 0))
+        let role = try await viewerReader.next("role")
+        #expect(role["reason"] as? String == "left")
+        #expect(role["driverId"] is NSNull)
+        #expect(role["role"] as? String == "viewer")
+        #expect(await hub.driverID == nil)
+        await hub.stop()
+    }
+
+    @Test func watchdogStopsWhenDriveStops() async throws {
+        let hub = await makeHub()
+        let (driver, _, _) = try await joined(hub, key: "d")
+        driver.receive(driveJSON(1, 0))
+        try await eventually { await robot.lastDrive.throttle == 0.6 }
+        // No more drive messages: the 400 ms watchdog zeroes the output.
+        try await eventually(timeout: .seconds(2), "watchdog") { await robot.lastDrive.throttle == 0 }
+        await hub.stop()
+    }
+
+    @Test func viewerCannotDrive() async throws {
+        let hub = await makeHub()
+        _ = try await joined(hub, key: "d")
+        let (viewer, reader, _) = try await joined(hub, key: "v", wantControl: false)
+        viewer.receive(driveJSON(1, 0))
+        viewer.receive(driveJSON(1, 0))
+        #expect(try await reader.next("error")["code"] as? String == "not_driver")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(reader.pending("error").isEmpty)  // rate-limited
+        #expect(await robot.lastDrive == (0, 0))
+        await hub.stop()
+    }
+
+    @Test func anyoneCanStop() async throws {
+        let hub = await makeHub()
+        let (driver, _, _) = try await joined(hub, key: "d")
+        let (viewer, _, _) = try await joined(hub, key: "v", wantControl: false)
+        driver.receive(driveJSON(1, 0))
+        try await eventually { await robot.lastDrive.throttle == 0.6 }
+        let stops = await robot.stopCount
+        viewer.receive(#"{"type":"stop"}"#)
+        try await eventually { await robot.stopCount > stops }
+        #expect(await robot.lastDrive == (0, 0))
+        #expect(await hub.driverID != nil)  // the driver keeps the role
+        await hub.stop()
+    }
+
+    @Test func takeoverAndRelease() async throws {
+        let hub = await makeHub()
+        let (driver, driverReader, _) = try await joined(hub, key: "d")
+        let (viewer, viewerReader, viewerWelcome) = try await joined(hub, key: "v", wantControl: false, name: "Vic")
+        let viewerID = try #require(viewerWelcome["clientId"] as? String)
+
+        driver.receive(driveJSON(1, 0))
+        try await eventually { await robot.lastDrive.throttle == 0.6 }
+        let stops = await robot.stopCount
+        viewer.receive(#"{"type":"takeControl"}"#)
+
+        let demoted = try await driverReader.next("role")
+        #expect(demoted["role"] as? String == "viewer")
+        #expect(demoted["driverId"] as? String == viewerID)
+        #expect(demoted["driverName"] as? String == "Vic")
+        #expect(demoted["reason"] as? String == "takeover")
+        let promoted = try await viewerReader.next("role")
+        #expect(promoted["role"] as? String == "driver")
+        try await eventually { await robot.stopCount > stops }  // handoff stop
+        #expect(await robot.lastDrive == (0, 0))
+
+        // The old driver can't drive any more.
+        driver.receive(driveJSON(1, 0))
+        #expect(try await driverReader.next("error")["code"] as? String == "not_driver")
+
+        viewer.receive(#"{"type":"releaseControl"}"#)
+        #expect(try await driverReader.next("role")["reason"] as? String == "released")
+        #expect(await hub.driverID == nil)
+        await hub.stop()
+    }
+
+    @Test func takeoverDisabled() async throws {
+        let hub = await makeHub(config: HubConfig(allowTakeover: false, requireCode: false))
+        _ = try await joined(hub, key: "d")
+        let (viewer, reader, _) = try await joined(hub, key: "v", wantControl: false)
+        viewer.receive(#"{"type":"takeControl"}"#)
+        #expect(try await reader.next("error")["code"] as? String == "takeover_disabled")
+        await hub.stop()
+    }
+
+    @Test func reconnectReclaimsDriver() async throws {
+        let hub = await makeHub()
+        let (driver, _, _) = try await joined(hub, key: "tab-1")
+        let (_, viewerReader, _) = try await joined(hub, key: "tab-2", wantControl: false)
+        driver.drop()
+        #expect(try await viewerReader.next("role")["reason"] as? String == "left")
+
+        let (_, _, welcome) = try await joined(hub, key: "tab-1", wantControl: false)
+        #expect(welcome["role"] as? String == "driver")
+        let role = try await viewerReader.next("role")
+        #expect(role["reason"] as? String == "reclaimed")
+        #expect(role["driverId"] as? String == welcome["clientId"] as? String)
+        await hub.stop()
+    }
+
+    @Test func sameKeyReplacesOldSocket() async throws {
+        let hub = await makeHub()
+        let (old, _, _) = try await joined(hub, key: "tab-1")
+        let (_, _, welcome) = try await joined(hub, key: "tab-1")
+        #expect(welcome["role"] as? String == "driver")
+        try await eventually { old.closeCode == HubCloseCode.replaced }
+        #expect(await hub.clients().count == 1)
+        await hub.stop()
+    }
+
+    @Test func silentClientTimesOut() async throws {
+        var timings = HubTimings.fast
+        timings.livenessTimeout = .milliseconds(300)
+        let hub = await makeHub(timings: timings)
+        let (transport, reader, _) = try await joined(hub, key: "k")
+        // Pings keep it alive.
+        for _ in 0..<6 {
+            transport.receive(#"{"type":"ping","t":0}"#)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(transport.closeCode == nil)
+        _ = try await reader.next("pong")
+        try await eventually(timeout: .seconds(2)) { transport.closeCode == HubCloseCode.timeout }
+        #expect(await hub.clients().isEmpty)
+
+        // A connection that never joins is closed too.
+        let (silent, _) = connect(hub)
+        try await eventually(timeout: .seconds(2)) { silent.closeCode == HubCloseCode.timeout }
+        await hub.stop()
+    }
+
+    @Test func statusFanOutIncludesRobotChanges() async throws {
+        let hub = await makeHub()
+        let (_, reader, _) = try await joined(hub, key: "k")
+        _ = try await reader.next("status")  // periodic
+        await robot.setStatus(RobotStatus(connected: true, battery: 0.25, kickstand: .deployed))
+        var found = false
+        for _ in 0..<20 where !found {
+            let status = try await reader.next("status")
+            let robot = status["robot"] as? JSONObject
+            found = robot?["battery"] as? Double == 0.25 && robot?["kickstand"] as? String == "deployed"
+        }
+        #expect(found)
+        await hub.stop()
+    }
+
+    @Test func robotDisconnectStopsAndRefusesDrive() async throws {
+        let hub = await makeHub()
+        let (driver, reader, _) = try await joined(hub, key: "d")
+        driver.receive(driveJSON(1, 0))
+        try await eventually { await robot.lastDrive.throttle == 0.6 }
+        let stops = await robot.stopCount
+        await robot.setStatus(RobotStatus(connected: false))
+        try await eventually { await robot.stopCount > stops }
+        driver.receive(driveJSON(1, 0))
+        #expect(try await reader.next("error")["code"] as? String == "robot_disconnected")
+        await hub.stop()
+    }
+
+    @Test func kickstandAndPole() async throws {
+        let hub = await makeHub()
+        let (driver, _, _) = try await joined(hub, key: "d")
+        driver.receive(#"{"type":"kickstand","action":"deploy"}"#)
+        driver.receive(#"{"type":"pole","action":"up"}"#)
+        try await eventually { await robot.kickstandCalls == [.deploy] }
+        try await eventually { await robot.poleActions.contains(.up) }
+        // Without refresh the pole stops after 600 ms.
+        try await eventually(timeout: .seconds(2)) { await robot.poleActions.last == .stop }
+        await hub.stop()
+    }
+
+    // MARK: Media
+
+    @Test func offerWithoutMediaIsUnavailable() async throws {
+        let hub = await makeHub(media: nil)
+        let (transport, reader, _) = try await joined(hub, key: "k")
+        transport.receive(#"{"type":"offer","sdp":"v=0"}"#)
+        #expect(try await reader.next("error")["code"] as? String == "media_unavailable")
+        await hub.stop()
+    }
+
+    @Test func offerAnswerAndIce() async throws {
+        let media = FakeMedia()
+        let hub = await makeHub(media: media)
+        let (transport, reader, welcome) = try await joined(hub, key: "k")
+        let id = ClientID(try #require(welcome["clientId"] as? String))
+        transport.receive(#"{"type":"offer","sdp":"o1"}"#)
+        transport.receive(#"{"type":"ice","candidate":{"candidate":"c1","sdpMid":"0","sdpMLineIndex":0}}"#)
+        transport.receive(#"{"type":"ice","candidate":null}"#)
+        #expect(try await reader.next("answer")["sdp"] as? String == "answer-for-o1")
+        // The engine's local candidate may arrive before or after the answer.
+        try await eventually { !reader.all("ice").isEmpty }
+        #expect((reader.all("ice").first?["candidate"] as? JSONObject)?["sdpMid"] as? String == "0")
+        try await eventually { media.calls.candidates.count == 2 }
+        #expect(media.calls.candidates.map(\.0) == [id, id])
+        #expect(media.calls.candidates.last?.1 == nil)
+        #expect(media.calls.drivers.last == id)
+
+        transport.drop()
+        try await eventually { media.calls.left.contains(id) }
+        await hub.stop()
+    }
+
+    @Test func mediaFullAndFailed() async throws {
+        let media = FakeMedia()
+        let hub = await makeHub(media: media, config: HubConfig(requireCode: false, maxMediaPeers: 1))
+        let (a, aReader, _) = try await joined(hub, key: "a")
+        let (b, bReader, _) = try await joined(hub, key: "b")
+        a.receive(#"{"type":"offer","sdp":"x"}"#)
+        _ = try await aReader.next("answer")
+        b.receive(#"{"type":"offer","sdp":"y"}"#)
+        #expect(try await bReader.next("error")["code"] as? String == "media_full")
+
+        media.failNextOffers(with: .offerFailed("boom"))
+        a.receive(#"{"type":"offer","sdp":"z"}"#)
+        let error = try await aReader.next("error")
+        #expect(error["code"] as? String == "offer_failed")
+        #expect(error["message"] as? String == "boom")
+        media.failNextOffers(with: .full)
+        b.receive(#"{"type":"offer","sdp":"y"}"#)
+        #expect(try await bReader.next("error")["code"] as? String == "media_full")
+        await hub.stop()
+    }
+
+    @Test func requireVideoForDriving() async throws {
+        let media = FakeMedia()
+        let hub = await makeHub(media: media, config: HubConfig(requireCode: false, requireVideoForDriving: true))
+        let (driver, _, welcome) = try await joined(hub, key: "d")
+        let id = ClientID(try #require(welcome["clientId"] as? String))
+
+        driver.receive(driveJSON(1, 0))
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(await robot.lastDrive.throttle == 0)
+
+        media.emit(.peerState(id, .connected))
+        try await eventually { await hub.clients().first?.mediaState == .connected }
+        driver.receive(driveJSON(1, 0))
+        try await eventually { await robot.lastDrive.throttle == 0.6 }
+
+        let stops = await robot.stopCount
+        media.emit(.peerState(id, .disconnected))
+        try await eventually { await robot.stopCount > stops }
+        driver.receive(driveJSON(1, 0))
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(await robot.lastDrive.throttle == 0)
+        await hub.stop()
+    }
+
+    // MARK: Local pad and events
+
+    @Test func localPadTakesControlAndDrives() async throws {
+        let hub = await makeHub(config: HubConfig(allowTakeover: false, requireCode: false))
+        let (_, reader, _) = try await joined(hub, key: "d")
+        #expect(await hub.localDrive(throttle: 1, turn: 0) == .notDriver)
+
+        await hub.localTakeControl()  // allowed even with takeover off
+        let role = try await reader.next("role")
+        #expect(role["driverId"] as? String == "local-ipad")
+        #expect(role["driverName"] as? String == "iPad")
+        #expect(role["role"] as? String == "viewer")
+
+        #expect(await hub.localDrive(throttle: 1, turn: 1) == .accepted)
+        try await eventually { await robot.lastDrive == (0.6, 0.7) }
+        #expect(await hub.localPole(.up) == .accepted)
+        try await eventually { await robot.poleActions.contains(.up) }
+
+        let stops = await robot.stopCount
+        await hub.emergencyStop()
+        try await eventually { await robot.stopCount > stops }
+        #expect(await robot.lastDrive == (0, 0))
+
+        await hub.localReleaseControl()
+        #expect(try await reader.next("role")["reason"] as? String == "released")
+        #expect(await hub.clients().map(\.isLocal) == [false])
+        await hub.stop()
+    }
+
+    @Test func hubEvents() async throws {
+        let hub = await makeHub()
+        let events = Task {
+            var seen: [String] = []
+            for await event in hub.events {
+                switch event {
+                case .driverChanged(let driver, let reason): seen.append("driver:\(driver?.name ?? "-"):\(reason.rawValue)")
+                case .emergencyStop: seen.append("stop")
+                default: break
+                }
+                if seen.count == 3 { break }
+            }
+            return seen
+        }
+        let (driver, _, _) = try await joined(hub, key: "d", name: "Dee")
+        driver.receive(#"{"type":"stop"}"#)
+        try await Task.sleep(for: .milliseconds(50))
+        driver.drop()
+        #expect(await events.value == ["driver:Dee:joined", "stop", "driver:-:left"])
+        await hub.stop()
+    }
+
+    @Test func stopClosesEveryoneAndStopsRobot() async throws {
+        let hub = await makeHub()
+        let (a, _, _) = try await joined(hub, key: "a")
+        let (b, _, _) = try await joined(hub, key: "b")
+        let stops = await robot.stopCount
+        await hub.stop()
+        #expect(a.closeCode == HubCloseCode.serverStopping)
+        #expect(b.closeCode == HubCloseCode.serverStopping)
+        #expect(await robot.stopCount > stops)
+        #expect(await hub.clients().isEmpty)
+
+        // Not running: new clients are turned away. Restart works.
+        let (late, _) = connect(hub)
+        try await eventually { late.closeCode == HubCloseCode.serverStopping }
+        await hub.start()
+        _ = try await joined(hub, key: "c")
+        await hub.stop()
+    }
+
+    @Test func updateConfigChangesLimits() async throws {
+        let hub = await makeHub()
+        await hub.updateConfig(HubConfig(maxSpeed: 0.3, maxTurn: 0.2, requireCode: false))
+        let (driver, _, welcome) = try await joined(hub, key: "d")
+        #expect((welcome["limits"] as? JSONObject)?["maxSpeed"] as? Double == 0.3)
+        driver.receive(driveJSON(1, 1))
+        try await eventually { await robot.lastDrive == (0.3, 0.2) }
+        await hub.stop()
+    }
+}

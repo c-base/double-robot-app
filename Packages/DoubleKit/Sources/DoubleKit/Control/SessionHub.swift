@@ -1,0 +1,577 @@
+import Foundation
+
+/// Routes control messages between clients, the robot (through `DriveLoop`) and the media engine.
+///
+/// - Each client is served by `serve(_:secure:)`, one serial loop per client, so an `offer` is
+///   handled before that client's `ice`. The hub never waits on a socket: replies go into the
+///   client's FIFO outbox.
+/// - The hub is an actor and actors are reentrant: every handler re-checks that the client is
+///   still there (and still the driver) after each `await`.
+/// - Status goes to every joined client at 2 Hz and whenever it changes.
+/// - Every exit path stops the robot: driver leaves or changes, `stop` from anyone, the driver's
+///   video drops with `requireVideoForDriving`, the robot disconnects, `stop()`.
+public actor SessionHub {
+    public typealias IPadStatusProvider = @Sendable () async -> IPadStatus
+
+    private struct Connection {
+        let transport: any ClientTransport
+        let secure: Bool
+        var joined = false
+        var name: String?
+        var lastSeen: ContinuousClock.Instant
+        /// An offer was accepted (or is being handled) and the client hasn't left.
+        var hasMedia = false
+        var mediaState: MediaPeerState?
+        var lastErrorAt: [ErrorCode: ContinuousClock.Instant] = [:]
+
+        var countsAsMediaPeer: Bool { hasMedia && mediaState != .closed && mediaState != .failed }
+    }
+
+    private let robot: any RobotController
+    private let media: (any MediaSignaling)?
+    private let ipadStatusProvider: IPadStatusProvider
+    private let timings: HubTimings
+    private let driveLoop: DriveLoop
+    public private(set) var config: HubConfig
+    private var roster: SessionRoster
+    private var connections: [ClientID: Connection] = [:]
+    private var robotStatus = RobotStatus.disconnected
+    private var ipadStatus = IPadStatus()
+    private var lastBroadcast: StatusPayload?
+    public private(set) var isRunning = false
+    private var backgroundTasks: [Task<Void, Never>] = []
+    private var mediaConsumer: Task<Void, Never>?
+    private var clientCounter = 0
+
+    /// Events for the app UI. One consumer; the oldest events are dropped if it falls behind.
+    public nonisolated let events: AsyncStream<HubEvent>
+    private nonisolated let eventSink: AsyncStream<HubEvent>.Continuation
+
+    /// - Parameters:
+    ///   - robot: the robot. The hub doesn't start or shut it down.
+    ///   - media: the app's `MediaEngine`; `nil` answers every `offer` with `media_unavailable`.
+    ///   - ipadStatus: read at 2 Hz for `status.ipad`. The app supplies one that reads `UIDevice`
+    ///     on the main actor; the default reports only `ProcessInfo.thermalState`.
+    public init(
+        robot: any RobotController,
+        media: (any MediaSignaling)? = nil,
+        config: HubConfig = HubConfig(),
+        timings: HubTimings = HubTimings(),
+        ipadStatus: @escaping IPadStatusProvider = SessionHub.processInfoStatus
+    ) {
+        self.robot = robot
+        self.media = media
+        self.config = config
+        self.timings = timings
+        ipadStatusProvider = ipadStatus
+        roster = SessionRoster(reclaimGrace: timings.reclaimGrace)
+        driveLoop = DriveLoop(
+            robot: robot,
+            limits: Self.driveLimits(config: config, timings: timings, hasMedia: media != nil),
+            interval: timings.driveInterval
+        )
+        (events, eventSink) = AsyncStream.makeStream(of: HubEvent.self, bufferingPolicy: .bufferingNewest(256))
+    }
+
+    deinit {
+        mediaConsumer?.cancel()
+        for task in backgroundTasks { task.cancel() }
+        eventSink.finish()
+    }
+
+    @Sendable public static func processInfoStatus() async -> IPadStatus {
+        IPadStatus(thermalState: ProcessInfo.processInfo.thermalState)
+    }
+
+    // MARK: Lifecycle
+
+    /// Starts the drive loop, the robot status subscription and the status/liveness ticker.
+    /// Clients can be served only while running. Safe to call again after `stop()`.
+    public func start() async {
+        guard !isRunning else { return }
+        isRunning = true
+        startMediaConsumerIfNeeded()
+        await driveLoop.setLimits(Self.driveLimits(config: config, timings: timings, hasMedia: media != nil))
+        await driveLoop.start()
+
+        let robot = robot
+        backgroundTasks.append(Task { [weak self] in
+            let updates = await robot.statusUpdates()
+            for await status in updates {
+                guard let self else { return }
+                await self.robotStatusChanged(status)
+            }
+        })
+        let interval = timings.statusInterval
+        backgroundTasks.append(Task { [weak self] in
+            let clock = ContinuousClock()
+            while !Task.isCancelled {
+                do { try await clock.sleep(for: interval) } catch { return }
+                guard let self else { return }
+                await self.periodic()
+            }
+        })
+        ipadStatus = await ipadStatusProvider()
+    }
+
+    /// Closes every client, forgets the driver and stops the robot.
+    public func stop() async {
+        guard isRunning else { return }
+        isRunning = false
+        for task in backgroundTasks { task.cancel() }
+        backgroundTasks = []
+        let gone = connections
+        connections = [:]
+        for connection in gone.values {
+            connection.transport.close(code: HubCloseCode.serverStopping, reason: "server stopping")
+        }
+        roster = SessionRoster(reclaimGrace: timings.reclaimGrace)
+        lastBroadcast = nil
+        emitClients()
+        eventSink.yield(.driverChanged(driver: nil, reason: .left))
+        await driveLoop.setDriver(nil)
+        await driveLoop.stop()
+        if let media {
+            for (id, connection) in gone where connection.hasMedia { await media.clientDidLeave(id) }
+            await media.driverDidChange(nil)
+        }
+    }
+
+    // MARK: Settings and snapshots
+
+    public func updateConfig(_ config: HubConfig) async {
+        self.config = config
+        await driveLoop.setLimits(Self.driveLimits(config: config, timings: timings, hasMedia: media != nil))
+    }
+
+    public var driverID: ClientID? { roster.driverID }
+
+    /// Joined clients in join order, including the local pad while it's a member.
+    public func clients() -> [HubClient] {
+        roster.members.compactMap { hubClient($0.id) }
+    }
+
+    /// The current `status` payload.
+    public func currentStatus() -> StatusPayload {
+        StatusPayload(
+            robot: robotStatus,
+            ipad: ipadStatus,
+            session: SessionSummary(
+                driverId: roster.driverID,
+                clients: roster.remoteCount,
+                mediaPeers: connections.values.count { $0.countsAsMediaPeer }
+            ),
+            ts: (Date().timeIntervalSince1970 * 1000).rounded()
+        )
+    }
+
+    /// What the drive loop is sending to the robot right now.
+    public func robotOutputs() async -> RobotOutputs {
+        await driveLoop.outputs
+    }
+
+    // MARK: Local pad (the iPad's own debug controls, client "local-ipad")
+
+    /// Makes the iPad's local pad the driver. Always allowed (ignores `allowTakeover`).
+    public func localTakeControl() async {
+        roster.joinLocal(id: .localPad, name: "iPad", now: .now)
+        if case .success(let change?) = roster.takeControl(.localPad, allowTakeover: true) {
+            await applyDriverChange(change)
+        } else {
+            emitClients()
+        }
+    }
+
+    /// Releases control (if the pad drives) and removes the pad from the client list.
+    public func localReleaseControl() async {
+        let change = roster.releaseControl(.localPad)
+        roster.leave(.localPad, now: .now)
+        if let change {
+            await applyDriverChange(change)
+        } else {
+            emitClients()
+        }
+    }
+
+    /// Drive input from the local pad. Like a browser, call it at ~20 Hz while held and once with
+    /// zeros on release; the 400 ms watchdog applies.
+    @discardableResult
+    public func localDrive(throttle: Double, turn: Double) async -> DriveInputResult {
+        guard roster.driverID == ClientID.localPad else { return .notDriver }
+        let result = await driveLoop.drive(from: .localPad, throttle: throttle, turn: turn)
+        eventSink.yield(.driveInput(DriveInput(from: .localPad, throttle: throttle, turn: turn, result: result)))
+        return result
+    }
+
+    /// Pole from the local pad: repeat `.up`/`.down` every 200 ms while held, `.stop` on release.
+    @discardableResult
+    public func localPole(_ action: PoleAction) async -> DriveInputResult {
+        guard roster.driverID == ClientID.localPad else { return .notDriver }
+        return await driveLoop.pole(from: .localPad, action: action)
+    }
+
+    @discardableResult
+    public func localKickstand(_ action: KickstandAction) async -> DriveInputResult {
+        guard roster.driverID == ClientID.localPad else { return .notDriver }
+        await kickstand(action)
+        return .accepted
+    }
+
+    /// All-stop from the app (E-STOP button, app leaving `.active`). The driver keeps the role.
+    public func emergencyStop() async {
+        await emergencyStop(by: nil)
+    }
+
+    // MARK: Serving clients
+
+    /// Serves one client until its connection closes. Call from the connection's task.
+    public nonisolated func serve(_ transport: any ClientTransport, secure: Bool) async {
+        guard let id = await register(transport, secure: secure) else {
+            transport.close(code: HubCloseCode.serverStopping, reason: "server not running")
+            return
+        }
+        for await text in transport.inbound {
+            await handle(text, from: id)
+        }
+        await clientGone(id)
+    }
+
+    private func register(_ transport: any ClientTransport, secure: Bool) -> ClientID? {
+        guard isRunning else { return nil }
+        clientCounter += 1
+        let suffix = String(UInt16.random(in: .min ... .max), radix: 16)
+        let id = ClientID("c\(clientCounter)-\(suffix)")
+        connections[id] = Connection(transport: transport, secure: secure, lastSeen: .now)
+        return id
+    }
+
+    private func handle(_ text: String, from id: ClientID) async {
+        guard var connection = connections[id] else { return }
+        connection.lastSeen = .now
+        connections[id] = connection
+
+        let message: ClientMessage
+        do {
+            message = try ClientMessage.decode(text)
+        } catch {
+            send(.error(code: .badMessage, message: "invalid message"), to: id)
+            if !connection.joined { await disconnect(id, code: HubCloseCode.badMessage, reason: "invalid message") }
+            return
+        }
+
+        guard connection.joined else {
+            guard case .join(let join) = message else {
+                send(.error(code: .badMessage, message: "the first message must be join"), to: id)
+                await disconnect(id, code: HubCloseCode.badMessage, reason: "join first")
+                return
+            }
+            await handleJoin(join, from: id)
+            return
+        }
+
+        switch message {
+        case .join:
+            send(.error(code: .badMessage, message: "already joined"), to: id)
+        case .ping(let t):
+            send(.pong(t: t), to: id)
+        case .drive(let throttle, let turn):
+            guard checkDriver(id), checkRobot(id) else { return }
+            let result = await driveLoop.drive(from: id, throttle: throttle, turn: turn)
+            eventSink.yield(.driveInput(DriveInput(from: id, throttle: throttle, turn: turn, result: result)))
+        case .pole(let action):
+            guard checkDriver(id), checkRobot(id) else { return }
+            _ = await driveLoop.pole(from: id, action: action)
+        case .kickstand(let action):
+            guard checkDriver(id), checkRobot(id) else { return }
+            await kickstand(action)
+        case .stop:
+            await emergencyStop(by: id)
+        case .takeControl:
+            switch roster.takeControl(id, allowTakeover: config.allowTakeover) {
+            case .failure(let code):
+                send(.error(code: code, message: "takeover is disabled while someone else drives"), to: id)
+            case .success(let change?):
+                await applyDriverChange(change)
+            case .success(nil):
+                break
+            }
+        case .releaseControl:
+            if let change = roster.releaseControl(id) { await applyDriverChange(change) }
+        case .offer(let sdp):
+            await handleOffer(sdp, from: id)
+        case .ice(let candidate):
+            await media?.handleRemoteCandidate(client: id, candidate: candidate)
+        }
+    }
+
+    private func handleJoin(_ join: ClientMessage.Join, from id: ClientID) async {
+        guard join.v == DoubleKitInfo.protocolVersion else {
+            send(.error(code: .badMessage, message: "unsupported protocol version \(join.v)"), to: id)
+            await disconnect(id, code: HubCloseCode.badMessage, reason: "unsupported version")
+            return
+        }
+        guard let connection = connections[id] else { return }
+        let result = roster.join(
+            id: id, clientKey: join.clientKey, name: join.name, code: join.code, wantControl: join.wantControl,
+            access: SessionRoster.Access(requireCode: config.requireCode, code: config.accessCode),
+            remoteAddress: connection.transport.remoteAddress, now: .now
+        )
+        switch result {
+        case .rejected(let code):
+            send(.error(code: code, message: "wrong access code"), to: id)
+            await disconnect(id, code: HubCloseCode.badCode, reason: "wrong access code")
+        case .accepted(let role, let change, let replaced):
+            connections[id]?.joined = true
+            connections[id]?.name = join.name
+            let old = replaced.flatMap { connections.removeValue(forKey: $0) }
+            old?.transport.close(code: HubCloseCode.replaced, reason: "replaced by a newer connection")
+            send(.welcome(welcome(for: id, role: role, secure: connection.secure)), to: id)
+            if let change {
+                await applyDriverChange(change, skipping: id)
+            } else {
+                emitClients()
+                broadcastStatus(force: false)
+            }
+            if let replaced, old?.hasMedia == true { await media?.clientDidLeave(replaced) }
+        }
+    }
+
+    private func welcome(for id: ClientID, role: Role, secure: Bool) -> ServerMessage.Welcome {
+        ServerMessage.Welcome(
+            clientId: id,
+            role: role,
+            iceServers: config.iceServers,
+            secure: secure,
+            limits: DriveLimitsInfo(
+                driveHz: Int((1 / timings.driveInterval.seconds).rounded()),
+                driveTimeoutMs: Int((timings.driveTimeout.seconds * 1000).rounded()),
+                maxSpeed: config.maxSpeed,
+                maxTurn: config.maxTurn
+            ),
+            server: ServerInfo(name: config.serverName),
+            status: currentStatus()
+        )
+    }
+
+    private func handleOffer(_ sdp: String, from id: ClientID) async {
+        guard let media else {
+            send(.error(code: .mediaUnavailable, message: "this server has no video"), to: id)
+            return
+        }
+        let others = connections.count { $0.key != id && $0.value.countsAsMediaPeer }
+        guard others < config.maxMediaPeers else {
+            send(.error(code: .mediaFull, message: "too many video clients; control and status still work"), to: id)
+            return
+        }
+        connections[id]?.hasMedia = true
+        do {
+            let answer = try await media.handleOffer(client: id, sdp: sdp)
+            guard connections[id] != nil else {
+                // Left while the engine was answering; make sure its peer is gone.
+                await media.clientDidLeave(id)
+                return
+            }
+            send(.answer(sdp: answer), to: id)
+        } catch {
+            connections[id]?.hasMedia = false
+            let (code, text): (ErrorCode, String) =
+                switch error as? MediaError {
+                case .full: (.mediaFull, "too many video clients; control and status still work")
+                case .unavailable: (.mediaUnavailable, "video is unavailable")
+                case .offerFailed(let reason): (.offerFailed, reason)
+                case nil: (.offerFailed, "\(error)")
+                }
+            send(.error(code: code, message: text), to: id)
+            eventSink.yield(.error("offer from \(id) failed: \(text)"))
+        }
+        broadcastStatus(force: false)
+    }
+
+    private func kickstand(_ action: KickstandAction) async {
+        switch action {
+        case .deploy:
+            await driveLoop.allStop()
+            await robot.deployKickstand()
+        case .retract:
+            await robot.retractKickstand()
+        }
+    }
+
+    private func emergencyStop(by id: ClientID?) async {
+        eventSink.yield(.emergencyStop(by: id))
+        await driveLoop.allStop()
+    }
+
+    /// `true` if `id` drives; otherwise sends a (rate-limited) `not_driver`.
+    private func checkDriver(_ id: ClientID) -> Bool {
+        if roster.driverID == id { return true }
+        sendRateLimited(.notDriver, "you are not the driver", to: id)
+        return false
+    }
+
+    /// `true` if the robot is connected; otherwise sends a (rate-limited) `robot_disconnected`.
+    private func checkRobot(_ id: ClientID) -> Bool {
+        if robotStatus.connected { return true }
+        sendRateLimited(.robotDisconnected, "the robot is not connected", to: id)
+        return false
+    }
+
+    private func sendRateLimited(_ code: ErrorCode, _ text: String, to id: ClientID) {
+        let now = ContinuousClock.now
+        if let last = connections[id]?.lastErrorAt[code], now - last < timings.errorRepeatInterval { return }
+        connections[id]?.lastErrorAt[code] = now
+        send(.error(code: code, message: text), to: id)
+    }
+
+    // MARK: Driver changes
+
+    /// Tells everyone (except `skipping`, who got a `welcome`), then stops the robot and points the
+    /// drive gate and the media presenter at the new driver.
+    private func applyDriverChange(_ change: SessionRoster.DriverChange, skipping: ClientID? = nil) async {
+        let driver = change.current
+        let driverName = driver.flatMap { roster.member($0)?.name }
+        for (id, connection) in connections where connection.joined && id != skipping {
+            send(.role(ServerMessage.RoleUpdate(
+                role: id == driver ? .driver : .viewer, driverId: driver, driverName: driverName, reason: change.reason
+            )), to: id)
+        }
+        eventSink.yield(.driverChanged(driver: driver.flatMap { hubClient($0) }, reason: change.reason))
+        emitClients()
+        broadcastStatus(force: false)
+        await syncDriver()
+    }
+
+    /// Brings the drive loop and media engine in line with the roster. Concurrent driver changes
+    /// can reach the drive loop out of order, so repeat until the roster didn't move meanwhile.
+    private func syncDriver() async {
+        while true {
+            let driver = roster.driverID
+            let mediaState = driver.flatMap { connections[$0]?.mediaState }
+            await driveLoop.setDriver(driver, mediaState: mediaState, videoExempt: driver == ClientID.localPad)
+            await media?.driverDidChange(driver)
+            guard roster.driverID == driver else { continue }
+            if let driver, let latest = connections[driver]?.mediaState, latest != mediaState {
+                await driveLoop.updateMedia(latest, for: driver)
+            }
+            return
+        }
+    }
+
+    // MARK: Leaving
+
+    private func disconnect(_ id: ClientID, code: UInt16, reason: String) async {
+        connections[id]?.transport.close(code: code, reason: reason)
+        await clientGone(id)
+    }
+
+    private func clientGone(_ id: ClientID) async {
+        guard let connection = connections.removeValue(forKey: id) else { return }
+        connection.transport.close(code: WSCloseCode.normal, reason: "")
+        if let change = roster.leave(id, now: .now) {
+            await applyDriverChange(change)
+        } else if connection.joined {
+            emitClients()
+            broadcastStatus(force: false)
+        }
+        if connection.hasMedia { await media?.clientDidLeave(id) }
+    }
+
+    // MARK: Media events
+
+    private func startMediaConsumerIfNeeded() {
+        guard mediaConsumer == nil, let media else { return }
+        // The engine's stream has one consumer for its lifetime, so this task outlives stop().
+        let events = media.events
+        mediaConsumer = Task { [weak self] in
+            for await event in events {
+                guard let self else { return }
+                await self.handleMediaEvent(event)
+            }
+        }
+    }
+
+    private func handleMediaEvent(_ event: MediaEvent) async {
+        switch event {
+        case .localCandidate(let client, let candidate):
+            guard connections[client]?.joined == true else { return }
+            send(.ice(candidate), to: client)
+        case .peerState(let client, let state):
+            guard connections[client] != nil else { return }
+            connections[client]?.mediaState = state
+            emitClients()
+            broadcastStatus(force: false)
+            await driveLoop.updateMedia(state, for: client)
+        }
+    }
+
+    // MARK: Robot and status
+
+    private func robotStatusChanged(_ status: RobotStatus) async {
+        let wasConnected = robotStatus.connected
+        robotStatus = status
+        eventSink.yield(.robotStatus(status))
+        broadcastStatus(force: false)
+        if wasConnected && !status.connected { await driveLoop.allStop() }
+    }
+
+    private func periodic() async {
+        let now = ContinuousClock.now
+        let stale = connections.filter { now - $0.value.lastSeen > timings.livenessTimeout }.map(\.key)
+        for id in stale where connections[id] != nil {
+            await disconnect(id, code: HubCloseCode.timeout, reason: "no message for \(timings.livenessTimeout)")
+        }
+        ipadStatus = await ipadStatusProvider()
+        guard isRunning else { return }
+        broadcastStatus(force: true)
+    }
+
+    /// Sends `status` to every joined client: always with `force`, otherwise only if something
+    /// other than the timestamp changed since the last broadcast.
+    private func broadcastStatus(force: Bool) {
+        let payload = currentStatus()
+        if !force, var last = lastBroadcast {
+            last.ts = payload.ts
+            if last == payload { return }
+        }
+        lastBroadcast = payload
+        let text = ServerMessage.status(payload).jsonText()
+        for connection in connections.values where connection.joined {
+            connection.transport.send(text)
+        }
+    }
+
+    // MARK: Helpers
+
+    private func send(_ message: ServerMessage, to id: ClientID) {
+        connections[id]?.transport.send(message.jsonText())
+    }
+
+    private func hubClient(_ id: ClientID) -> HubClient? {
+        guard let member = roster.member(id) else { return nil }
+        let connection = connections[id]
+        return HubClient(
+            id: id,
+            name: member.name,
+            role: roster.driverID == id ? .driver : .viewer,
+            secure: connection?.secure ?? member.isLocal,
+            isLocal: member.isLocal,
+            remoteAddress: connection?.transport.remoteAddress,
+            mediaState: connection?.mediaState
+        )
+    }
+
+    private func emitClients() {
+        eventSink.yield(.clientsChanged(clients()))
+    }
+
+    private static func driveLimits(config: HubConfig, timings: HubTimings, hasMedia: Bool) -> DriveLimits {
+        DriveLimits(
+            maxSpeed: config.maxSpeed,
+            maxTurn: config.maxTurn,
+            acceleration: timings.acceleration,
+            driveTimeout: timings.driveTimeout,
+            poleTimeout: timings.poleTimeout,
+            requireVideo: config.requireVideoForDriving && hasMedia
+        )
+    }
+}
