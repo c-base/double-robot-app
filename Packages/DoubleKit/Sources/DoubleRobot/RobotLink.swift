@@ -18,6 +18,8 @@ import DoubleProtocol
 ///   the link dropped (a `stop` while closed can't be sent) ends now.
 /// - Silence: no packet from the robot for `replyTimeout` while connected → `status.connected`
 ///   turns false and the drive target zero (neutral packets only) until it answers again.
+/// - Head power is a setting, not a one-shot: it survives `open`/`close` and goes out whenever
+///   the robot reports firmware > 0 (after every reconnect), and at once when it changes.
 public struct RobotLink: Sendable {
     public typealias Instant = ContinuousClock.Instant
 
@@ -48,6 +50,8 @@ public struct RobotLink: Sendable {
     public private(set) var target: (throttle: Double, turn: Double) = (0, 0)
     /// Whether a transport is open (between `open` and `close`).
     public private(set) var isOpen = false
+    /// The requested head power (USB port), or nil to leave the robot's as it is.
+    public private(set) var headPower: Bool?
 
     private var session = DRSession()
     private var lastDriveCall: Instant?
@@ -58,6 +62,10 @@ public struct RobotLink: Sendable {
     private var lastReply: Instant?
 
     public init() {}
+
+    private init(headPower: Bool?) {
+        self.headPower = headPower
+    }
 
     /// True once the robot reported firmware > 0 (not bootloader / reduced mode).
     public var canDrive: Bool { (version?.firmware ?? 0) > 0 }
@@ -82,7 +90,7 @@ public struct RobotLink: Sendable {
     /// status, and sends pole stop and a neutral drive. That drive packet doesn't count for the
     /// rate limit, so a real target can follow at once.
     public mutating func open(now: Instant) -> [UInt8] {
-        self = RobotLink()
+        self = RobotLink(headPower: headPower)
         isOpen = true
         lastVersionRequest = now
         lastStatusRequest = now
@@ -93,7 +101,7 @@ public struct RobotLink: Sendable {
 
     /// The transport closed: status becomes `.disconnected` and the drive target zero.
     public mutating func close() {
-        self = RobotLink()
+        self = RobotLink(headPower: headPower)
     }
 
     // MARK: Commands
@@ -140,6 +148,14 @@ public struct RobotLink: Sendable {
         return sendDrive(now: now)
     }
 
+    /// Remembers the setting and sends it now if the robot runs firmware > 0 and answers;
+    /// otherwise it goes out once it does.
+    public mutating func setHeadPower(_ on: Bool, now: Instant) -> [UInt8] {
+        headPower = on
+        guard canMove else { return [] }
+        return sendHeadPower(now: now)
+    }
+
     public mutating func requestStatus(now: Instant) -> [UInt8] {
         guard isOpen else { return [] }
         lastStatusRequest = now
@@ -163,6 +179,7 @@ public struct RobotLink: Sendable {
                 if canDrive != couldDrive { driveDirty = true }   // send the real target promptly
                 status.connected = true
                 status.apply(info)
+                if canDrive, !couldDrive { out.bytes += sendHeadPower(now: now) }
             case let .status(report):
                 status.connected = true
                 status.apply(report)
@@ -211,6 +228,11 @@ public struct RobotLink: Sendable {
     private mutating func send(_ command: RobotCommand, now: Instant) -> [UInt8] {
         guard isOpen else { return [] }
         return session.send(command, now: now)
+    }
+
+    private mutating func sendHeadPower(now: Instant) -> [UInt8] {
+        guard isOpen, let headPower else { return [] }
+        return RobotCommand.headPower(headPower).flatMap { session.send($0, now: now) }
     }
 
     private mutating func sendDrive(now: Instant) -> [UInt8] {

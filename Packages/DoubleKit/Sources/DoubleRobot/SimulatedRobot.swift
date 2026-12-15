@@ -49,6 +49,8 @@ public actor SimulatedRobot: RobotController {
     /// Current pole motion; turns `.stop` when the pole reaches an end.
     public private(set) var poleAction: PoleAction = .stop
     public private(set) var pose = Pose()
+    /// The last `setHeadPower` value; the simulation doesn't use it.
+    public private(set) var headPower: Bool?
     /// Simulated time since `init`.
     public private(set) var elapsed: Duration = .zero
 
@@ -127,6 +129,10 @@ public actor SimulatedRobot: RobotController {
     public func stop() async {
         driveTarget = (0, 0)
         poleAction = .stop
+    }
+
+    public func setHeadPower(_ on: Bool) async {
+        headPower = on
     }
 
     public func requestStatus() async {

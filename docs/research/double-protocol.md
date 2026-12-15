@@ -72,7 +72,7 @@ RX status:  len=21 ack=2 cmd=0x20 data=[18 00 01 01 01 00 00 00 00 00 00 00 00 0
 | 0x0b | 1 | `[speed]` | variable pole speed: `127 + floor(clamp(v/200,-1,1)*127)`, clamp 1..254 | SDK |
 | 0x28 | 2 | `[pos, neg]` | turn by degrees: d=floor(deg); pos=d>0?d:0, neg=d<0?-d:0 (UInt8) | SDK |
 | 0x3c / 0x3d | 2 | – | start / stop travel data | SDK |
-| 0x33,0x3a (ack1), 0x37 (ack2) | | – | head power on (send all three in order) | SDK |
+| 0x33,0x3a (ack1), 0x37 (ack2) | | – | head power on (send all three in order, no delay; presumably the USB charging port). The app sends it after each version reply with firmware > 0 | SDK |
 | 0x34,0x3b (ack1), 0x38 (ack2) | | – | head power off | SDK |
 
 **Never send** 0x01, 0x06/0x07, balance constants, bootloader commands (0x13, 0x15, 0x17, 0x19, 0x1b).

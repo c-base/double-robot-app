@@ -35,6 +35,11 @@ public protocol RobotController: AnyObject, Sendable {
     /// All-stop: drive (0, 0) and pole stop, immediately.
     func stop() async
 
+    /// Switches power to the robot's head (its USB port, which charges the iPad) on or off.
+    /// A setting: implementations remember it and re-send it after every reconnect.
+    /// [SDK only] Untested on hardware.
+    func setHeadPower(_ on: Bool) async
+
     /// Asks the robot for fresh status. The answer arrives through `statusUpdates()`.
     func requestStatus() async
 

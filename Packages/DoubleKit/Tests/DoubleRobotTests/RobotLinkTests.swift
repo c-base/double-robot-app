@@ -184,6 +184,36 @@ private func readyLink(at time: ContinuousClock.Instant = t0) -> RobotLink {
         #expect(drives(link.drive(throttle: 0.4, turn: 0, now: ms(3300))) == [[177, 127]])
     }
 
+    @Test func headPowerWaitsForFirmwareThenSurvivesReconnect() {
+        let on = RobotCommand.headPower(true).map(\.packet)
+        let isHeadPower = { (p: DRPacket) in [0x33, 0x3a, 0x37, 0x34, 0x3b, 0x38].contains(p.command) }
+        var link = RobotLink()
+        #expect(link.setHeadPower(true, now: t0).isEmpty)        // closed
+        _ = link.open(now: t0)
+        #expect(link.setHeadPower(true, now: t0).isEmpty)        // firmware unknown
+        let first = link.receive(versionReply, now: t0)
+        #expect(packets(first.bytes).filter(isHeadPower) == on)
+        // Already known: a change goes out at once.
+        #expect(packets(link.setHeadPower(false, now: ms(10))).filter(isHeadPower)
+            == RobotCommand.headPower(false).map(\.packet))
+        _ = link.setHeadPower(true, now: ms(20))
+        link.close()
+        #expect(link.headPower == true)
+        _ = link.open(now: ms(100))
+        #expect(packets(link.receive(versionReply, now: ms(100)).bytes).filter(isHeadPower) == on)
+        // A second version reply (retry) doesn't resend.
+        #expect(packets(link.receive(versionReply, now: ms(200)).bytes).filter(isHeadPower).isEmpty)
+    }
+
+    @Test func headPowerNeverSentInBootloader() {
+        var link = RobotLink()
+        _ = link.open(now: t0)
+        _ = link.setHeadPower(true, now: t0)
+        let out = link.receive(DRPacket(ack: .request, command: 0x26, data: [4, 0, 3]).encoded(), now: t0)
+        #expect(packets(out.bytes).allSatisfy { ![0x33, 0x3a, 0x37].contains($0.command) })
+        #expect(link.setHeadPower(true, now: t0).isEmpty)
+    }
+
     @Test func firmwareZeroNeverDrives() {
         var link = RobotLink()
         _ = link.open(now: t0)

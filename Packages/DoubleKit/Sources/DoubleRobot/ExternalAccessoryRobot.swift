@@ -149,6 +149,10 @@ public final class ExternalAccessoryRobot: RobotController {
         enqueue(link.stop(now: clock.now))
     }
 
+    public func setHeadPower(_ on: Bool) async {
+        enqueue(link.setHeadPower(on, now: clock.now))
+    }
+
     public func requestStatus() async {
         enqueue(link.requestStatus(now: clock.now))
     }

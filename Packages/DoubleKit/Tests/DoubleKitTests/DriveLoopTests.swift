@@ -21,6 +21,7 @@ actor GateRobot: RobotController {
     func retractKickstand() {}
     func stop() { log.append("stop") }
     func requestStatus() {}
+    func setHeadPower(_ on: Bool) {}
     func statusUpdates() -> AsyncStream<RobotStatus> { AsyncStream { $0.yield(RobotStatus(connected: true)) } }
 
     func holdNextDrive() { holdNext = true }

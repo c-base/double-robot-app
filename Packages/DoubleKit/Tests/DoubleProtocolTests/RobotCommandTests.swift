@@ -38,6 +38,28 @@ import Testing
             == [0x00, 0x00, 0x01, 0x00, 0x01, 0x06, 0x01, 0x02, 0x01, 0x25, 0x01, 0x2d])
     }
 
+    @Test func headPowerMatchesSDKSequence() {
+        #expect(RobotCommand.headPower(true).map(\.packet) == [
+            DRPacket(ack: .fireAndForget, command: 0x33),
+            DRPacket(ack: .fireAndForget, command: 0x3a),
+            DRPacket(ack: .request, command: 0x37),
+        ])
+        #expect(RobotCommand.headPower(false).map(\.packet) == [
+            DRPacket(ack: .fireAndForget, command: 0x34),
+            DRPacket(ack: .fireAndForget, command: 0x3b),
+            DRPacket(ack: .request, command: 0x38),
+        ])
+    }
+
+    @Test func headPowerOffCancelsPendingOn() {
+        var session = DRSession()
+        let t = ContinuousClock.now
+        for c in RobotCommand.headPower(true) { _ = session.send(c, now: t) }
+        #expect(session.pendingCommands == [.headPowerStep(on: true, step: .third)])
+        for c in RobotCommand.headPower(false) { _ = session.send(c, now: t) }
+        #expect(session.pendingCommands == [.headPowerStep(on: false, step: .third)])
+    }
+
     @Test func poleSpeed() {
         #expect(RobotCommand.poleSpeed(0.5).packet == DRPacket(ack: .fireAndForget, command: 0x0b, data: [190]))
         #expect(RobotCommand.poleSpeed(-2).packet.data == [1])

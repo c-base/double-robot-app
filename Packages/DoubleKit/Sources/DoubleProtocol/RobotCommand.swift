@@ -17,6 +17,10 @@ public enum DRCommandID {
     public static let poleStop: UInt8 = 0x2b
     public static let startTravelData: UInt8 = 0x3c
     public static let stopTravelData: UInt8 = 0x3d
+    /// `-[DRDouble headPowerOn]` sends these three in order (ack 1, 1, 2).
+    public static let headPowerOn: [UInt8] = [0x33, 0x3a, 0x37]
+    /// `-[DRDouble headPowerOff]` sends these three in order (ack 1, 1, 2).
+    public static let headPowerOff: [UInt8] = [0x34, 0x3b, 0x38]
 
     // Robot → app
     public static let kickstandDeployed: UInt8 = 0x0e
@@ -55,6 +59,17 @@ public enum RobotCommand: Sendable, Hashable {
     case turnByDegrees(Double)
     case startTravelData
     case stopTravelData
+    /// One packet of the SDK's `headPowerOn` / `headPowerOff`. Send all of
+    /// `RobotCommand.headPower(_:)` in order; a single step alone means nothing.
+    /// [SDK only] Presumably switches the power of the robot's head (its USB charging port).
+    case headPowerStep(on: Bool, step: HeadPowerStep)
+
+    public enum HeadPowerStep: Int, Sendable, Hashable, CaseIterable { case first, second, third }
+
+    /// The three packets that switch head power on or off, in send order.
+    public static func headPower(_ on: Bool) -> [RobotCommand] {
+        HeadPowerStep.allCases.map { .headPowerStep(on: on, step: $0) }
+    }
 
     /// The robot's neutral drive packet, `[127, 127]`.
     public static let driveStop = RobotCommand.drive(throttle: 0, turn: 0)
@@ -86,6 +101,11 @@ public enum RobotCommand: Sendable, Hashable {
             DRPacket(ack: .request, command: DRCommandID.startTravelData)
         case .stopTravelData:
             DRPacket(ack: .request, command: DRCommandID.stopTravelData)
+        case let .headPowerStep(on, step):
+            DRPacket(
+                ack: step == .third ? .request : .fireAndForget,
+                command: (on ? DRCommandID.headPowerOn : DRCommandID.headPowerOff)[step.rawValue]
+            )
         }
     }
 
@@ -103,11 +123,12 @@ public enum RobotCommand: Sendable, Hashable {
         case .poleUp, .poleDown, .poleStop, .poleSpeed: .pole
         case .deployKickstand, .retractKickstand: .kickstand
         case .startTravelData, .stopTravelData: .travelData
+        case .headPowerStep: .headPower
         case .drive, .requestStatus, .requestVersion, .turnByDegrees: nil
         }
     }
 
-    enum ExclusionGroup: Sendable { case pole, kickstand, travelData }
+    enum ExclusionGroup: Sendable { case pole, kickstand, travelData, headPower }
 
     /// `[pos, neg]`: d = floor(degrees); pos = d > 0 ? d : 0, neg = d < 0 ? -d : 0, each 0...255.
     static func turnBytes(_ degrees: Double) -> [UInt8] {

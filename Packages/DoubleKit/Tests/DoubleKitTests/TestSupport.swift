@@ -35,6 +35,7 @@ actor FakeRobot: RobotController {
     }
 
     func requestStatus() { setStatus(status) }
+    func setHeadPower(_ on: Bool) {}
 
     func setStatus(_ status: RobotStatus) {
         self.status = status

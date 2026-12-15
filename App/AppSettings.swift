@@ -80,6 +80,10 @@ final class AppSettings {
     var showSelfPreview: Bool {
         didSet { defaults.set(showSelfPreview, forKey: Key.showSelfPreview) }
     }
+    /// Power to the robot's head, i.e. its USB port that charges the iPad (SDK `headPowerOn`).
+    var robotHeadPower: Bool {
+        didSet { defaults.set(robotHeadPower, forKey: Key.robotHeadPower) }
+    }
     /// Remote video fills the screen (cropping) instead of fitting (letterboxing).
     var videoFill: Bool {
         didSet { defaults.set(videoFill, forKey: Key.videoFill) }
@@ -101,6 +105,7 @@ final class AppSettings {
             Key.mirrorSelfPreview: true,
             Key.showSelfPreview: true,
             Key.videoFill: true,
+            Key.robotHeadPower: true,
         ])
         displayOrientation = DisplayOrientation(rawValue: defaults.string(forKey: Key.displayOrientation) ?? "") ?? .docked
         cameraRotationTrim = Self.normalizedTrim(defaults.integer(forKey: Key.cameraRotationTrim))
@@ -115,6 +120,7 @@ final class AppSettings {
         mirrorSelfPreview = defaults.bool(forKey: Key.mirrorSelfPreview)
         showSelfPreview = defaults.bool(forKey: Key.showSelfPreview)
         videoFill = defaults.bool(forKey: Key.videoFill)
+        robotHeadPower = defaults.bool(forKey: Key.robotHeadPower)
 
         // Generated once, then kept until "Regenerate code".
         if let stored = defaults.string(forKey: Key.accessCode), !stored.isEmpty {
@@ -176,6 +182,7 @@ final class AppSettings {
         static let mirrorSelfPreview = "mirrorSelfPreview"
         static let showSelfPreview = "showSelfPreview"
         static let videoFill = "videoFill"
+        static let robotHeadPower = "robotHeadPower"
     }
 }
 

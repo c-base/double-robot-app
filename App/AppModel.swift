@@ -55,6 +55,8 @@ final class AppModel {
     @ObservationIgnored private var builtSource: RobotSource
     @ObservationIgnored private var appliedConfig: HubConfig?
     @ObservationIgnored private var appliedOrientation: DisplayOrientation?
+    /// The head power last handed to the current robot (nil = none yet).
+    @ObservationIgnored private var appliedHeadPower: Bool?
     @ObservationIgnored private var consumers: [Task<Void, Never>] = []
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var lifecycle: Task<Void, Never>?
@@ -225,6 +227,7 @@ final class AppModel {
             (model.robot, model.robotKind, model.media, model.server) = stack
             model.media.rotation.setInterfaceOrientation(model.interfaceOrientation.orientation)
             model.appliedConfig = model.settings.hubConfig
+            model.appliedHeadPower = nil
             model.robotStatus = .disconnected
             model.clients = []
             model.driver = nil
@@ -248,6 +251,7 @@ final class AppModel {
             _ = settings.rotationSettings
             _ = settings.displayOrientation
             _ = settings.robotSource
+            _ = settings.robotHeadPower
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.applySettings()
@@ -269,6 +273,13 @@ final class AppModel {
             appliedConfig = config
             let hub = server.hub
             Task { await hub.updateConfig(config) }
+        }
+        if settings.robotHeadPower != appliedHeadPower {
+            let on = settings.robotHeadPower
+            appliedHeadPower = on
+            let robot = robot
+            Task { await robot.setHeadPower(on) }
+            note("robot USB power: \(on ? "on" : "off")")
         }
         if settings.robotSource != builtSource {
             builtSource = settings.robotSource
