@@ -1,7 +1,7 @@
 import DoubleKit
 import SwiftUI
 
-/// One row of status chips at the top: robot, iPad, clients and driver, live drive input.
+/// Full-width telemetry bar: robot, iPad, clients and driver, live drive input.
 /// `RootView` fades it out while video is showing; a tap brings it back.
 struct StatusHUD: View {
     let model: AppModel
@@ -9,33 +9,35 @@ struct StatusHUD: View {
     var body: some View {
         let robot = model.robotStatus
         let ipad = model.ipadStatus
-        FlowLayout(spacing: 6) {
-            chip(robot.connected ? .green : .red, "Robot", robot.connected ? nil : "off")
+        FlowLayout(spacing: 14) {
+            reading(robot.connected ? .green : .red, "Robot", robot.connected ? nil : "off", prominent: true)
             if robot.connected {
                 if let battery = robot.battery {
-                    chip(nil, "Battery", "\(percent(battery))\(robot.charging ? " charging" : "")")
+                    reading(nil, "Battery", "\(percent(battery))\(robot.charging ? " charging" : "")")
                 }
-                chip(robot.kickstand == .retracted ? .green : .yellow, "Stand", robot.kickstand.rawValue)
-                if let pole = robot.poleHeight { chip(nil, "Pole", percent(pole)) }
+                reading(robot.kickstand == .retracted ? .green : .yellow, "Stand", robot.kickstand.rawValue)
+                if let pole = robot.poleHeight { reading(nil, "Pole", percent(pole)) }
             }
-            chip(ipad.thermal == .nominal || ipad.thermal == .fair ? nil : .orange, "iPad",
+            reading(ipad.thermal == .nominal || ipad.thermal == .fair ? nil : .orange, "iPad",
                  [ipad.battery.map(percent), ipad.thermal == .nominal ? nil : ipad.thermal.rawValue]
                     .compactMap { $0 }.joined(separator: " "))
-            chip(nil, "Browsers", "\(model.remoteClients.count)")
+            reading(nil, "Browsers", "\(model.remoteClients.count)")
             if let driver = model.driver {
-                chip(.blue, "Driver", driver.name ?? (driver.isLocal ? "iPad" : "Guest"))
+                reading(nil, "Driver", driver.name ?? (driver.isLocal ? "iPad" : "Guest"), prominent: true)
             }
-            if let drive = driveText { chip(.green, "Drive", drive) }
+            if let drive = driveText { reading(.green, "Drive", drive) }
             if let pose = model.simulatedPose {
-                chip(.purple, "Sim",
+                reading(nil, "Sim",
                      String(format: "x %.2f y %.2f %.0f°", pose.x, pose.y, pose.heading * 180 / .pi))
             }
         }
-        .font(.footnote.monospacedDigit())
+        .font(.subheadline.monospaced().bold())
         .foregroundStyle(.white)
-        .padding(8)
-        .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 20))
-        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(ConsoleTheme.background.opacity(0.94))
+        .overlay(alignment: .bottom) { ConsoleTheme.orange.frame(height: 2) }
         .allowsHitTesting(false)
     }
 
@@ -58,17 +60,17 @@ struct StatusHUD: View {
 
     private func percent(_ value: Double) -> String { "\(Int((value * 100).rounded()))%" }
 
-    private func chip(_ dot: Color?, _ title: String, _ value: String?) -> some View {
+    private func reading(_ dot: Color?, _ title: String, _ value: String?, prominent: Bool = false) -> some View {
         HStack(spacing: 5) {
             if let dot { Circle().fill(dot).frame(width: 9, height: 9) }
-            Text(title).fontWeight(.semibold)
-            if let value, !value.isEmpty { Text(value).foregroundStyle(.white.opacity(0.8)) }
+            Text(title.uppercased())
+                .font(prominent ? .headline.weight(.black) : .caption.bold())
+                .tracking(0.6)
+                .foregroundStyle(prominent ? ConsoleTheme.orange : ConsoleTheme.silver)
+            if let value, !value.isEmpty { Text(value) }
         }
         .lineLimit(1)
         .fixedSize()
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(.white.opacity(0.12), in: Capsule())
     }
 }
 

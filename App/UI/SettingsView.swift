@@ -17,25 +17,30 @@ struct SettingsView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Settings").font(.largeTitle.bold())
+                Text("settings").font(.largeTitle.monospaced().bold()).foregroundStyle(ConsoleTheme.orange)
                 Spacer()
                 Button("Done", action: close)
                     .font(.title3.bold())
                     .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.roundedRectangle(radius: 2))
+                    .foregroundStyle(.black)
             }
             .padding(20)
+            .background(.black.opacity(0.82))
+            .overlay(alignment: .bottom) { ConsoleTheme.silver.opacity(0.35).frame(height: 1) }
 
             Form {
-                displaySection
-                drivingSection
-                accessSection
-                networkSection
-                robotSection
-                logSection
+                displaySection.listRowBackground(ConsoleTheme.panel.opacity(0.92))
+                drivingSection.listRowBackground(ConsoleTheme.panel.opacity(0.92))
+                accessSection.listRowBackground(ConsoleTheme.panel.opacity(0.92))
+                networkSection.listRowBackground(ConsoleTheme.panel.opacity(0.92))
+                robotSection.listRowBackground(ConsoleTheme.panel.opacity(0.92))
+                logSection.listRowBackground(ConsoleTheme.panel.opacity(0.92))
             }
             .scrollContentBackground(.hidden)
         }
-        .background(Color(white: 0.08))
+        .background(ConsoleTheme.background)
+        .tint(ConsoleTheme.orange)
         .foregroundStyle(.white)
         .ignoresSafeArea(.keyboard)
     }
@@ -58,9 +63,10 @@ struct SettingsView: View {
             HStack(alignment: .top, spacing: 16) {
                 RTCVideoView(track: model.media.localVideo, fill: false)
                     .frame(width: 180, height: 240)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .clipped()
+                    .border(ConsoleTheme.silver)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("What browsers see").font(.headline)
+                    Text("What browsers see").font(.headline.monospaced()).foregroundStyle(ConsoleTheme.silver)
                     Text("""
                         Not mirrored. If the room isn't upright here (with the iPad in its normal \
                         place), change the trim. Source: \(model.media.capturerName), \
@@ -126,6 +132,7 @@ struct SettingsView: View {
                 ForEach(RobotSource.allCases) { Text($0.label).tag($0) }
             }
             .pickerStyle(.segmented)
+            Toggle("USB port power (charges the iPad)", isOn: $settings.robotHeadPower)
             LabeledContent("Status", value: model.robotStatus.connected ? RobotStatusCard.details(model.robotStatus) : "not connected")
             if let firmware = model.robotStatus.firmware { LabeledContent("Firmware", value: firmware) }
             if let serial = model.robotStatus.serial { LabeledContent("Serial", value: serial) }

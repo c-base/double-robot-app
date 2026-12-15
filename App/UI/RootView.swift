@@ -65,7 +65,6 @@ struct RootView: View {
                 }
                 Spacer()
             }
-            .padding(.top, 16)
             .animation(.easeInOut(duration: 0.25), value: model.emergencyStopNotice)
 
             VStack {
@@ -78,8 +77,8 @@ struct RootView: View {
                     if settings.showSelfPreview, model.media.isCapturing, !settingsOpen {
                         RTCVideoView(track: model.media.localVideo, fill: true, mirrored: settings.mirrorSelfPreview)
                             .frame(width: 150, height: 200)
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
-                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.4), lineWidth: 1))
+                            .clipped()
+                            .border(ConsoleTheme.silver)
                             .shadow(radius: 8)
                             .allowsHitTesting(false)
                     }
@@ -139,7 +138,8 @@ private struct EmergencyStopBanner: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
-        .background(.red, in: Capsule())
+        .background(Color.red)
+        .border(.white, width: 2)
         .shadow(radius: 8)
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
@@ -157,12 +157,21 @@ private struct ConnectedWithoutVideo: View {
             Image(systemName: connecting ? "antenna.radiowaves.left.and.right" : "video.slash")
                 .font(.system(size: 64))
             Text(names.joined(separator: ", "))
-                .font(.largeTitle.bold())
+                .font(.largeTitle.monospaced().bold())
+                .foregroundStyle(ConsoleTheme.orange)
             Text(connecting ? "Connecting video…" : "Connected without a camera")
                 .font(.title3)
                 .foregroundStyle(.secondary)
         }
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ConsoleTheme.background)
     }
+}
+
+enum ConsoleTheme {
+    static let orange = Color(red: 1, green: 0.6, blue: 0)
+    static let silver = Color(white: 0.78)
+    static let panel = Color(white: 0.13)
+    static let background = Color(white: 0.035)
 }

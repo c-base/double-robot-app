@@ -28,14 +28,17 @@ struct DebugDrivePad: View {
                 } else {
                     Button("Take control") { Task { await hub.localTakeControl() } }
                         .buttonStyle(.borderedProminent)
+                        .foregroundStyle(.black)
                 }
                 Button {
                     Task { await hub.emergencyStop() }
                 } label: {
-                    Text("E-STOP").font(.headline.bold()).frame(minWidth: 90)
+                    Label("E-STOP", systemImage: "exclamationmark.octagon.fill")
+                        .font(.title3.bold()).frame(minWidth: 126, minHeight: 40)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.red)
+                .tint(Color(red: 0.8, green: 0.08, blue: 0.04))
+                .border(.white, width: 2)
             }
 
             HStack(alignment: .center, spacing: 16) {
@@ -77,7 +80,11 @@ struct DebugDrivePad: View {
             }
         }
         .padding(14)
-        .background(Color(white: 0.1).opacity(0.9), in: RoundedRectangle(cornerRadius: 20))
+        .background(.black.opacity(0.94))
+        .border(ConsoleTheme.silver)
+        .font(.body.monospaced())
+        .buttonBorderShape(.roundedRectangle(radius: 2))
+        .tint(ConsoleTheme.silver)
         .foregroundStyle(.white)
     }
 }
@@ -143,10 +150,10 @@ private struct Joystick: View {
     var body: some View {
         let radius = Self.radius
         ZStack {
-            Circle().fill(.white.opacity(0.12))
-            Circle().stroke(.white.opacity(0.4), lineWidth: 2)
+            Circle().fill(ConsoleTheme.panel)
+            Circle().stroke(ConsoleTheme.silver, style: StrokeStyle(lineWidth: 3, dash: [2, 5]))
             Circle()
-                .fill(armed ? Color.accentColor : .gray)
+                .fill(armed ? ConsoleTheme.orange : .gray)
                 .frame(width: 60, height: 60)
                 .offset(x: stick.x * radius, y: -stick.y * radius)
         }
@@ -216,7 +223,9 @@ private struct HoldButton: View {
         Text(title)
             .font(.headline)
             .frame(width: 110, height: 44)
-            .background(.white.opacity(sender.isRunning ? 0.35 : 0.15), in: RoundedRectangle(cornerRadius: 10))
+            .foregroundStyle(sender.isRunning ? Color.black : Color.white)
+            .background(sender.isRunning ? ConsoleTheme.orange : ConsoleTheme.panel)
+            .border(ConsoleTheme.silver)
             .opacity(armed ? 1 : 0.4)
             .gesture(
                 DragGesture(minimumDistance: 0)

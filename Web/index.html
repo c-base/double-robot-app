@@ -93,7 +93,7 @@
           <button id="btn-park" class="act-btn drive-ctl" type="button" aria-label="Park: deploy kickstand (2 key)" title="Park (2)"><span>Park</span></button>
           <button id="btn-stand" class="act-btn drive-ctl" type="button" aria-label="Stand: retract kickstand (1 key)" title="Stand (1)"><span>Stand</span></button>
         </div>
-        <button id="btn-estop" class="estop" type="button" aria-label="Emergency stop (Space)" title="Emergency stop (Space)">STOP</button>
+        <button id="btn-estop" class="estop" type="button" aria-label="Emergency stop (Space)" title="Emergency stop (Space)">E-STOP</button>
       </div>
     </section>
 
@@ -109,8 +109,8 @@
 
     <div id="connect-overlay" class="overlay" role="dialog" aria-modal="true" aria-labelledby="connect-title">
       <form id="connect-form" class="card" autocomplete="off">
-        <h1 id="connect-title">Double Robot</h1>
-        <p class="sub" id="connect-sub">Connect to drive the robot and talk through it.</p>
+        <h1 id="connect-title">double robot</h1>
+        <p class="sub" id="connect-sub">Use the code on the iPad if required.</p>
         <p class="warn" id="connect-insecure" hidden></p>
         <p class="error" id="connect-error" role="alert" hidden></p>
         <label class="field">
@@ -127,7 +127,8 @@
           <label><input id="in-send-mic" type="checkbox" checked> Send my microphone</label>
         </fieldset>
         <button id="btn-connect" class="primary" type="submit">Connect</button>
-        <p class="hint">Keys: W A S D / arrows drive, Shift boost, Space stop, R / F pole, 1 stand, 2 park.</p>
+        <p class="hint"><b>WASD / arrows</b> drive · <b>Shift</b> boost · <b>Space</b> stop<br>
+          <b>R / F</b> pole · <b>1</b> stand · <b>2</b> park</p>
       </form>
     </div>
   </div>
