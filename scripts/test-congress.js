@@ -22,6 +22,7 @@
   const camera = canvas.captureStream(10).getVideoTracks()[0];
   const late = canvas.captureStream(10).getVideoTracks()[0];
   const shared = canvas.captureStream(10).getVideoTracks()[0];
+  const interrupted = canvas.captureStream(10).getVideoTracks()[0];
   const secondCamera = canvas.captureStream(10).getVideoTracks()[0];
   const secondMic = audio.createMediaStreamDestination().stream.getAudioTracks()[0];
   const remote = get('remote-video').srcObject;
@@ -52,8 +53,19 @@
       return [...stats.values()].some((s) => s.type === 'outbound-rtp' && s.framesSent > 0);
     }, 'Driver video did not reach the outgoing stream');
     check(!remote.getVideoTracks().length, 'iPad sent video');
-    get('share-camera').focus();
-    get('share-camera').click();
+    const send = WebSocket.prototype.send;
+    let revoked = false;
+    try {
+      WebSocket.prototype.send = function (data) {
+        if (JSON.parse(data).type === 'returnToText') revoked = true;
+        return send.call(this, data);
+      };
+      get('share-camera').focus();
+      get('share-camera').click();
+      check(revoked, 'Return to text waited for a new media offer');
+    } finally {
+      WebSocket.prototype.send = send;
+    }
     check(document.activeElement === get('display-text'), 'Return to text exposed drive keys');
     check(camera.readyState === 'ended', 'Returning to text left the camera on');
     check(local().getAudioTracks()[0] === mic && mic.readyState === 'live', 'Lost the microphone');
@@ -71,8 +83,18 @@
     check(!get('congress-status').textContent.includes('camera permission'), 'Stale camera permission notice');
     grant(new MediaStream([late]));
     await waitFor(() => late.readyState === 'ended', 'Late permission replaced the message');
+    const before = window.__double.state.clientId;
+    get('share-camera').click();
+    await Promise.resolve();
+    window.__double.sig.start();
+    await waitFor(() => window.__double.state.clientId !== before, 'Did not rejoin during camera prompt');
+    grant(new MediaStream([interrupted]));
+    await waitFor(() => interrupted.readyState === 'ended', 'Used a stale camera grant');
+    check(!get('banner').hidden && get('banner').textContent.includes('permission'),
+      'Reconnect hid the interrupted camera request while the mic was on');
+    check(local().getAudioTracks()[0] === mic, 'Reconnect lost the existing mic');
+
     // Keep typing after Enter, then leave the editor while holding an arrow key.
-    const send = WebSocket.prototype.send;
     const drives = [];
     const steered = () => drives.some((d) => d.turn || d.throttle);
     const arrow = { bubbles: true, code: 'ArrowLeft', key: 'ArrowLeft' };
@@ -215,7 +237,7 @@
     RTCPeerConnection.prototype.addTransceiver = addTransceiver;
     media.getUserMedia = original;
     clearInterval(draw);
-    for (const track of [mic, camera, late, shared, secondMic, secondCamera]) track.stop();
+    for (const track of [mic, camera, late, shared, interrupted, secondMic, secondCamera]) track.stop();
     await audio.close();
   }
 })();

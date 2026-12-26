@@ -301,7 +301,8 @@ The robot accepts drive and pole commands without video in this mode. Changing m
 | `join` | `v:1, clientKey:string, name?:string, code?:string, wantControl:bool` | must be the first message; anything else first gets `error bad_message` and the socket closes |
 | `offer` | `sdp:string, shareCamera?:bool` | Replaces the client's peer connection. Congress mode requires `shareCamera: true` for driver video. Normal mode ignores it. |
 | `ice` | `candidate: {candidate:string, sdpMid:string\|null, sdpMLineIndex:number\|null} \| null` | `null` = end of candidates |
-| `displayText` | `text:string` | Only the driver in Congress mode can set the message. The limit is 100 UTF-16 code units. Whitespace collapses to single spaces. Empty text clears the display. |
+| `returnToText` | | Immediately revoke Congress driver video and show the last posted message, even if WebRTC renegotiation fails. Driver only. |
+| `displayText` | `text:string` | Only the driver in Congress mode can set the message. This also revokes video. The limit is 100 UTF-16 code units. Whitespace collapses to single spaces. Empty text clears the display. |
 | `drive` | `throttle:number[-1,1], turn:number[-1,1]` | forward is +, right is +; 20 Hz while held, one zero on release; driver only |
 | `pole` | `action:"up"\|"down"\|"stop"` | repeat up/down every 200 ms while held; driver only |
 | `kickstand` | `action:"deploy"\|"retract"` | driver only ("Park" / "Stand"); `deploy` stops and latches like `stop` (no `estop` message) |

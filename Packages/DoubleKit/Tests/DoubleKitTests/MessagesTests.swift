@@ -23,6 +23,7 @@ import Testing
         (#"{"type":"pole","action":"stop"}"#, ClientMessage.pole(.stop)),
         (#"{"type":"kickstand","action":"deploy"}"#, ClientMessage.kickstand(.deploy)),
         (#"{"type":"kickstand","action":"retract"}"#, ClientMessage.kickstand(.retract)),
+        (#"{"type":"returnToText"}"#, ClientMessage.returnToText),
         (#"{"type":"stop"}"#, ClientMessage.stop),
         (#"{"type":"takeControl"}"#, ClientMessage.takeControl),
         (#"{"type":"releaseControl"}"#, ClientMessage.releaseControl),

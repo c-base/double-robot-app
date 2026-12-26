@@ -195,7 +195,7 @@ const sig = new Signaling({
     if (s === 'joined') return;            // handled by `welcome`
     if (s === 'closed') {
       rtc.close();
-      if (state.congressMode) stopCamera();
+      if (state.congressMode) stopCamera({ reconnecting: true });
       if (document.activeElement !== els.displayText) els.displayText.value = '';
     }
     const patch = { conn: s, retryInMs: info.retryInMs ?? 0, rtt: s === 'closed' ? null : state.rtt };
@@ -228,7 +228,7 @@ function handleMessage(m) {
     case 'welcome': {
       const congressMode = m.status?.session?.congressMode === true;
       if (congressMode) {
-        stopCamera();
+        stopCamera({ reconnecting: true });
         els.inSendCam.checked = false;
       }
       if (!congressMode && document.activeElement === els.displayText) {
@@ -243,8 +243,8 @@ function handleMessage(m) {
         conn: 'joined',
         congressMode,
         acquiring: null,
-        insecureReason: state.acquiring && !state.localStream
-          ? 'Reconnected while waiting for permission. You joined receive-only.'
+        insecureReason: state.acquiring
+          ? 'Reconnected during a permission request. Select the camera or microphone again to retry.'
           : state.insecureReason,
         retryInMs: 0,
         failedAttempts: 0,
@@ -444,9 +444,9 @@ async function startMedia() {
 
 // Discard a pending permission result if the driver returned to text or lost control.
 let cameraRequest = 0;
-function stopCamera() {
+function stopCamera({ reconnecting = false } = {}) {
   cameraRequest++;
-  if (state.congressMode && state.acquiring === 'video') update({ acquiring: null });
+  if (!reconnecting && state.congressMode && state.acquiring === 'video') update({ acquiring: null });
   const stream = state.localStream;
   const video = stream?.getVideoTracks()[0];
   if (!video) return false;
@@ -455,14 +455,21 @@ function stopCamera() {
   return true;
 }
 
+// Hide the last frame on the iPad even if the next WebRTC offer fails.
+function returnToText() {
+  if (!stopCamera()) return false;
+  send({ type: 'returnToText' });
+  rtc.restart(state.localStream);
+  return true;
+}
+
 /** Toggles a local track; if we don't have one yet, asks for it and renegotiates. */
 async function toggleLocal(kind) {
   const clientId = state.clientId;
   if (kind === 'video' && state.congressMode) {
     if (state.role !== 'driver') return;
-    if (stopCamera()) {
+    if (returnToText()) {
       els.displayText.focus({ preventScroll: true });
-      rtc.restart(state.localStream);
       return;
     }
   }
@@ -493,7 +500,7 @@ async function toggleLocal(kind) {
   if (state.congressMode && kind === 'video') {
     const video = got.getVideoTracks()[0];
     video.addEventListener('ended', () => {
-      if (state.localStream?.getVideoTracks()[0] === video && stopCamera()) rtc.restart(state.localStream);
+      if (state.localStream?.getVideoTracks()[0] === video) returnToText();
     });
   }
   const merged = new MediaStream([

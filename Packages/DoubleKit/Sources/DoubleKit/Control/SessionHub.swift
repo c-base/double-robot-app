@@ -16,12 +16,18 @@ import Foundation
 public actor SessionHub {
     public typealias IPadStatusProvider = @Sendable () async -> IPadStatus
 
+    private enum DriverCamera: Equatable {
+        case off
+        case pending(UUID)
+        case sharing
+    }
+
     private struct Connection {
         let transport: any ClientTransport
         let secure: Bool
         var joined = false
         var displayText = ""
-        var cameraGeneration: Int?
+        var camera = DriverCamera.off
         var name: String?
         var lastSeen: ContinuousClock.Instant
         /// An offer was accepted (or is being handled) and the client hasn't left.
@@ -254,7 +260,7 @@ public actor SessionHub {
     // MARK: Serving clients
 
     private enum PendingMedia: Sendable {
-        case offer(sdp: String, cameraGeneration: Int?)
+        case offer(sdp: String, cameraOffer: UUID?)
         case ice(IceCandidate?)
     }
 
@@ -330,14 +336,14 @@ public actor SessionHub {
         case .kickstand(let action):
             guard checkDriver(id), checkRobot(id) else { return nil }
             await kickstand(action)
-        case .displayText(let text):
+        case .displayText, .returnToText:
             guard config.congressMode else {
                 send(.error(code: .badMessage, message: "Congress mode is off"), to: id)
                 return nil
             }
             guard checkDriver(id) else { return nil }
-            connections[id]?.displayText = text
-            connections[id]?.cameraGeneration = nil
+            if case .displayText(let text) = message { connections[id]?.displayText = text }
+            connections[id]?.camera = .off
             emitClients()
         case .stop:
             await emergencyStop(by: id)
@@ -353,14 +359,12 @@ public actor SessionHub {
         case .releaseControl:
             if let change = roster.releaseControl(id) { await applyDriverChange(change) }
         case .offer(let sdp, let shareCamera):
-            // A queued offer must not gain permission on takeover or survive a handoff.
+            // Each opt-in replaces the previous one, even if the driver hasn't changed.
             let optedIn = config.congressMode && shareCamera && roster.driverID == id
-            let generation = optedIn ? driverGeneration : nil
-            if generation != connection.cameraGeneration {
-                connections[id]?.cameraGeneration = generation
-                emitClients()
-            }
-            return .offer(sdp: sdp, cameraGeneration: generation)
+            let token = optedIn ? UUID() : nil
+            connections[id]?.camera = token.map(DriverCamera.pending) ?? .off
+            if connection.camera == .sharing { emitClients() }
+            return .offer(sdp: sdp, cameraOffer: token)
         case .ice(let candidate):
             return .ice(candidate)
         }
@@ -371,9 +375,8 @@ public actor SessionHub {
     private func handleMedia(_ message: PendingMedia, from id: ClientID) async {
         guard connections[id]?.joined == true else { return }
         switch message {
-        case .offer(let sdp, let cameraGeneration):
-            let shareCamera = cameraGeneration == driverGeneration && sharesCamera(id)
-            await handleOffer(sdp, from: id, shareCamera: shareCamera)
+        case .offer(let sdp, let cameraOffer):
+            await handleOffer(sdp, from: id, cameraOffer: cameraOffer)
         case .ice(let candidate):
             await media?.handleRemoteCandidate(client: id, candidate: candidate)
         }
@@ -433,7 +436,7 @@ public actor SessionHub {
         )
     }
 
-    private func handleOffer(_ sdp: String, from id: ClientID, shareCamera: Bool) async {
+    private func handleOffer(_ sdp: String, from id: ClientID, cameraOffer: UUID?) async {
         guard let media else {
             send(.error(code: .mediaUnavailable, message: "this server has no video"), to: id)
             return
@@ -443,13 +446,21 @@ public actor SessionHub {
             send(.error(code: .mediaFull, message: "too many video clients; control and status still work"), to: id)
             return
         }
+        func canShare() -> Bool {
+            guard let cameraOffer, roster.driverID == id else { return false }
+            return connections[id]?.camera == .pending(cameraOffer)
+        }
         connections[id]?.hasMedia = true
         do {
-            let answer = try await media.handleOffer(client: id, sdp: sdp, shareCamera: shareCamera)
+            let answer = try await media.handleOffer(client: id, sdp: sdp, shareCamera: canShare())
             guard connections[id] != nil else {
                 // Left while the engine was answering; make sure its peer is gone.
                 await media.clientDidLeave(id)
                 return
+            }
+            if canShare() {
+                connections[id]?.camera = .sharing
+                emitClients()
             }
             send(.answer(sdp: answer), to: id)
         } catch {
@@ -517,7 +528,10 @@ public actor SessionHub {
     private func applyDriverChange(_ change: SessionRoster.DriverChange, skipping: ClientID? = nil) async {
         driverGeneration += 1
         let generation = driverGeneration
-        if let previous = change.previous { connections[previous]?.displayText = "" }
+        if let previous = change.previous {
+            connections[previous]?.displayText = ""
+            connections[previous]?.camera = .off
+        }
         let driver = change.current
         let driverName = driver.flatMap { roster.member($0)?.name }
         for (id, connection) in connections where connection.joined && id != skipping {
@@ -639,10 +653,6 @@ public actor SessionHub {
         connections[id]?.transport.send(message.jsonText())
     }
 
-    private func sharesCamera(_ id: ClientID) -> Bool {
-        roster.driverID == id && connections[id]?.cameraGeneration == driverGeneration
-    }
-
     private func hubClient(_ id: ClientID) -> HubClient? {
         guard let member = roster.member(id) else { return nil }
         let connection = connections[id]
@@ -655,7 +665,7 @@ public actor SessionHub {
             remoteAddress: connection?.transport.remoteAddress,
             mediaState: connection?.mediaState,
             displayText: connection?.displayText ?? "",
-            sharesCamera: sharesCamera(id)
+            sharesCamera: roster.driverID == id && connection?.camera == .sharing
         )
     }
 

@@ -14,6 +14,7 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
     case pole(PoleAction)
     case kickstand(KickstandAction)
     case displayText(String)
+    case returnToText
     case stop
     case takeControl
     case releaseControl
@@ -79,6 +80,8 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
                 throw DecodingError.dataCorruptedError(forKey: .text, in: c, debugDescription: "message too long")
             }
             self = .displayText(text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " "))
+        case "returnToText":
+            self = .returnToText
         case "stop":
             self = .stop
         case "takeControl":

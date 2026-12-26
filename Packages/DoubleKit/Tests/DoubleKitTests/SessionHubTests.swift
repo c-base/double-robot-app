@@ -493,12 +493,20 @@ import Testing
         driver.receive(#"{"type":"releaseControl"}"#)
         driver.receive(#"{"type":"offer","sdp":"viewer","shareCamera":true}"#)
         driver.receive(#"{"type":"takeControl"}"#)
+        driver.receive(#"{"type":"offer","sdp":"revoked","shareCamera":true}"#)
+        driver.receive(#"{"type":"displayText","text":"Earlier message"}"#)
         driver.receive(#"{"type":"offer","sdp":"fresh","shareCamera":true}"#)
         _ = try await reader.next("role")
         _ = try await reader.next("role")
         media.setOfferDelay(.zero)
-        for _ in 0..<4 { _ = try await reader.next("answer") }
+        for _ in 0..<5 { _ = try await reader.next("answer") }
         #expect(media.calls.cameraOffers == ["fresh"])
+        #expect(await hub.clients().first?.sharesCamera == true)
+        driver.receive(#"{"type":"returnToText"}"#)
+        driver.receive(#"{"type":"ping","t":1}"#)
+        _ = try await reader.next("pong")
+        #expect(await hub.clients().first?.sharesCamera == false)
+        #expect(await hub.clients().first?.displayText == "Earlier message")
         await hub.stop()
     }
 
