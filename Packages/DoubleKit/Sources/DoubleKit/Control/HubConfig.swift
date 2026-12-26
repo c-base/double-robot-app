@@ -115,6 +115,8 @@ public struct HubClient: Sendable, Equatable, Identifiable {
     public var remoteAddress: String?
     public var mediaState: MediaPeerState?
     public var displayText: String
+    /// The current Congress driver has opted into showing video for this turn.
+    public var sharesCamera: Bool
 }
 
 public struct DriveInput: Sendable, Equatable {

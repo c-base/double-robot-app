@@ -449,23 +449,34 @@ import Testing
         let hub = await makeHub(media: media, config: HubConfig(requireCode: false, congressMode: true))
         let (a, aReader, _) = try await joined(hub, key: "a")
         let (b, bReader, _) = try await joined(hub, key: "b")
-        try await eventually { !media.calls.drivers.isEmpty }
+        a.receive(#"{"type":"offer","sdp":"initial","shareCamera":true}"#)
+        _ = try await aReader.next("answer")
+        #expect(await hub.clients().first?.sharesCamera == true)
 
         let stops = await robot.stopCount
         let gate = await robot.pauseNextStop()
         defer { gate.finish() }
         b.receive(#"{"type":"takeControl"}"#)
         try await eventually { await robot.stopCount > stops }
+        // The old video track still exists, but the display must already have hidden it.
+        #expect(media.calls.drivers.count == 1)
+        #expect(await hub.clients().allSatisfy { !$0.sharesCamera })
         a.receive(#"{"type":"takeControl"}"#)
+        _ = try await aReader.next("role")
+        _ = try await aReader.next("role")
+        #expect(await hub.clients().allSatisfy { !$0.sharesCamera })
         a.receive(#"{"type":"offer","sdp":"fresh","shareCamera":true}"#)
         _ = try await aReader.next("answer")
-        #expect(media.calls.cameraOffers == ["fresh"])
+        #expect(media.calls.cameraOffers == ["initial", "fresh"])
+        #expect(await hub.clients().first?.sharesCamera == true)
         let current = await hub.driverID
         #expect(media.calls.drivers == [current, current])
         gate.finish()
         b.receive(#"{"type":"ping","t":1}"#)
         _ = try await bReader.next("pong")
         #expect(media.calls.drivers == [current, current])
+        a.receive(#"{"type":"displayText","text":"Back to text"}"#)
+        try await eventually { await hub.clients().first?.sharesCamera == false }
         await hub.stop()
     }
 

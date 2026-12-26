@@ -21,6 +21,7 @@ public actor SessionHub {
         let secure: Bool
         var joined = false
         var displayText = ""
+        var cameraGeneration: Int?
         var name: String?
         var lastSeen: ContinuousClock.Instant
         /// An offer was accepted (or is being handled) and the client hasn't left.
@@ -336,6 +337,7 @@ public actor SessionHub {
             }
             guard checkDriver(id) else { return nil }
             connections[id]?.displayText = text
+            connections[id]?.cameraGeneration = nil
             emitClients()
         case .stop:
             await emergencyStop(by: id)
@@ -353,7 +355,12 @@ public actor SessionHub {
         case .offer(let sdp, let shareCamera):
             // A queued offer must not gain permission on takeover or survive a handoff.
             let optedIn = config.congressMode && shareCamera && roster.driverID == id
-            return .offer(sdp: sdp, cameraGeneration: optedIn ? driverGeneration : nil)
+            let generation = optedIn ? driverGeneration : nil
+            if generation != connection.cameraGeneration {
+                connections[id]?.cameraGeneration = generation
+                emitClients()
+            }
+            return .offer(sdp: sdp, cameraGeneration: generation)
         case .ice(let candidate):
             return .ice(candidate)
         }
@@ -365,7 +372,7 @@ public actor SessionHub {
         guard connections[id]?.joined == true else { return }
         switch message {
         case .offer(let sdp, let cameraGeneration):
-            let shareCamera = cameraGeneration == driverGeneration && roster.driverID == id
+            let shareCamera = cameraGeneration == driverGeneration && sharesCamera(id)
             await handleOffer(sdp, from: id, shareCamera: shareCamera)
         case .ice(let candidate):
             await media?.handleRemoteCandidate(client: id, candidate: candidate)
@@ -632,6 +639,10 @@ public actor SessionHub {
         connections[id]?.transport.send(message.jsonText())
     }
 
+    private func sharesCamera(_ id: ClientID) -> Bool {
+        roster.driverID == id && connections[id]?.cameraGeneration == driverGeneration
+    }
+
     private func hubClient(_ id: ClientID) -> HubClient? {
         guard let member = roster.member(id) else { return nil }
         let connection = connections[id]
@@ -643,7 +654,8 @@ public actor SessionHub {
             isLocal: member.isLocal,
             remoteAddress: connection?.transport.remoteAddress,
             mediaState: connection?.mediaState,
-            displayText: connection?.displayText ?? ""
+            displayText: connection?.displayText ?? "",
+            sharesCamera: sharesCamera(id)
         )
     }
 
