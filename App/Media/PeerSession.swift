@@ -14,6 +14,7 @@ final class PeerSession {
     let connection: RTCPeerConnection
     /// The connection holds its delegate weakly; this keeps it alive.
     let delegate: PeerDelegate
+    private var videoAllowed = true
     private(set) var remoteVideo: RTCVideoTrack?
     private(set) var remoteAudio: RTCAudioTrack?
     /// The browser sends video / audio (negotiated direction includes iPad receive).
@@ -38,10 +39,18 @@ final class PeerSession {
         }
     }
 
-    /// Attaches the shared local tracks to the offered transceivers (making them send+receive)
+    /// A Congress viewer needs a new offer as driver to share video, even after regaining control.
+    func revokeVideo() {
+        videoAllowed = false
+        remoteVideo?.isEnabled = false
+        remoteVideo = nil
+        receivesVideo = false
+    }
+
+    /// Attaches the shared local tracks to the offered transceivers
     /// and remembers the remote tracks. With Unified Plan they exist right after
     /// `setRemoteDescription`, so nothing has to come through the delegate.
-    func attach(audio: RTCAudioTrack, video: RTCVideoTrack?) {
+    func attach(audio: RTCAudioTrack, video: RTCVideoTrack?) throws {
         for transceiver in connection.transceivers {
             var error: NSError?
             switch transceiver.mediaType {
@@ -51,6 +60,11 @@ final class PeerSession {
                 transceiver.setDirection(.sendRecv, error: &error)
                 remoteAudio = transceiver.receiver.track as? RTCAudioTrack
             case .video:
+                guard videoAllowed else {
+                    transceiver.setDirection(.inactive, error: &error)
+                    if let error { throw error }
+                    continue
+                }
                 if let video {
                     transceiver.sender.track = video
                     transceiver.sender.streamIds = ["ipad"]
@@ -93,7 +107,7 @@ final class PeerSession {
             let receives = direction == .sendRecv || direction == .recvOnly
             switch transceiver.mediaType {
             case .audio: receivesAudio = receivesAudio || receives
-            case .video: receivesVideo = receivesVideo || receives
+            case .video: receivesVideo = videoAllowed && (receivesVideo || receives)
             default: break
             }
         }

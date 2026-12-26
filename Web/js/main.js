@@ -568,6 +568,8 @@ function wire() {
   els.messageForm.addEventListener('submit', (e) => {
     e.preventDefault();
     if (state.conn !== 'joined' || !state.congressMode || state.role !== 'driver') return;
+    // Show and Clear move focus to a button, where typing would drive the robot.
+    els.displayText.focus({ preventScroll: true });
     if (send({ type: 'displayText', text: els.displayText.value }) && stopCamera()) {
       rtc.restart(state.localStream);
     }

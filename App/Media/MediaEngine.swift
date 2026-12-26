@@ -120,13 +120,14 @@ final class MediaEngine: MediaSignaling {
         }
         logger.info("offer from \(client.rawValue, privacy: .public) (\(sdp.utf8.count) bytes)")
         let session = try makeSession(for: client)
+        if congressMode && client != driver { session.revokeVideo() }
         peers[client] = session
         peerStates[client] = .new
         do {
             try await session.setRemoteOffer(sdp)
             logger.debug("remote description set for \(client.rawValue, privacy: .public)")
             guard peers[client] === session else { throw MediaError.offerFailed("replaced or closed") }
-            session.attach(audio: localAudio, video: congressMode ? nil : localVideo)
+            try session.attach(audio: localAudio, video: congressMode ? nil : localVideo)
             let answer = try await session.answer()
             guard peers[client] === session else { throw MediaError.offerFailed("replaced or closed") }
             if !congressMode {
@@ -163,6 +164,9 @@ final class MediaEngine: MediaSignaling {
     }
 
     func driverDidChange(_ driver: ClientID?) async {
+        if congressMode, let previous = self.driver, previous != driver {
+            peers[previous]?.revokeVideo()
+        }
         self.driver = driver
         updatePresenter()
     }

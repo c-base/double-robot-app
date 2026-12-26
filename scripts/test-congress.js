@@ -80,12 +80,20 @@
         else send.call(this, data);
       };
       get('display-text').focus();
-      get('message-form').requestSubmit();
       const letter = { bubbles: true, code: 'KeyW', key: 'w' };
-      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', letter));
-      await new Promise((resolve) => setTimeout(resolve, 160));
-      document.activeElement.dispatchEvent(new KeyboardEvent('keyup', letter));
-      check(!steered && document.activeElement === get('display-text'), 'Sending text exposed drive keys');
+      for (const button of [null, get('message-form').querySelector('[type=submit]'), get('clear-text')]) {
+        if (button) {
+          button.focus();
+          button.click();
+        } else {
+          get('message-form').requestSubmit();
+        }
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', letter));
+        await new Promise((resolve) => setTimeout(resolve, 160));
+        document.activeElement.dispatchEvent(new KeyboardEvent('keyup', letter));
+        check(!steered && document.activeElement === get('display-text'),
+          `${button?.textContent ?? 'Enter'} exposed drive keys`);
+      }
       get('display-text').dispatchEvent(new KeyboardEvent('keydown', arrow));
       get('display-text').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
       check(document.activeElement !== get('display-text'), 'Escape did not leave the editor');
@@ -140,14 +148,31 @@
     editor.focus();
     editor.value = 'Unfinished message';
     const { signalingURL } = await import('/js/signaling.js');
+    // A viewer using an older client may offer video before taking control.
+    const viewer = new RTCPeerConnection({ bundlePolicy: 'max-bundle' });
+    const video = viewer.addTransceiver('video', { direction: 'sendonly' });
+    const sound = viewer.addTransceiver('audio', { direction: 'recvonly' });
     const other = new WebSocket(signalingURL());
     try {
+      let joined = false;
+      let answer;
       other.onopen = () => other.send(JSON.stringify({
         type: 'join', v: 1, code: get('in-code').value, clientKey: 'takeover-test', wantControl: false,
       }));
       other.onmessage = ({ data }) => {
-        if (JSON.parse(data).type === 'welcome') other.send('{"type":"takeControl"}');
+        const message = JSON.parse(data);
+        if (message.type === 'welcome') joined = message.role === 'viewer';
+        if (message.type === 'answer') answer = message.sdp;
       };
+      await waitFor(() => joined, 'Second browser did not join as viewer');
+      const offer = await viewer.createOffer();
+      await viewer.setLocalDescription(offer);
+      other.send(JSON.stringify({ type: 'offer', sdp: offer.sdp }));
+      await waitFor(() => answer, 'No answer to viewer offer');
+      await viewer.setRemoteDescription({ type: 'answer', sdp: answer });
+      check(sound.currentDirection === 'recvonly', 'Viewer lost iPad audio');
+      check(video.currentDirection === 'inactive', 'iPad accepted viewer video');
+      other.send('{"type":"takeControl"}');
       await waitFor(() => shared.readyState === 'ended', 'Takeover left the driver camera on');
       check(editor.value === '' && editor.readOnly, 'Viewer kept an editable draft');
       check(document.activeElement === editor, 'Takeover turned typing into keyboard shortcuts');
@@ -156,6 +181,7 @@
       editor.blur();
       await waitFor(() => get('message-form').hidden, 'Viewer kept the message form after blur');
     } finally {
+      viewer.close();
       other.close();
     }
     // An access code change brings the join form back. A fresh choice overrides retained tracks.

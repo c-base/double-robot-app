@@ -166,7 +166,7 @@ export function createUI(els) {
       stopped: ['Disconnected', 'bad'],
     };
     let [label, tone] = map[s.conn] ?? ['–', ''];
-    if (s.conn !== 'joined' && s.serverStopped) label = 'Robot app stopped';
+    if (s.conn !== 'joined' && s.serverStopped) label = 'Robot session ended';
     if (s.conn === 'stopped' && s.replaced) label = 'Opened elsewhere';
     chip(els.st.conn, label, tone);
   }
@@ -274,8 +274,8 @@ export function createUI(els) {
     if (s.conn === 'stopped' && s.replaced) {
       title = 'Opened elsewhere';
     } else if (s.joinedOnce && s.serverStopped && s.conn !== 'joined') {
-      title = 'Robot app stopped';
-      detail = 'Reconnecting when it\'s open again…';
+      title = 'Robot session ended';
+      detail = 'Reconnecting to the robot…';
     } else if (s.conn === 'joined' || s.conn === 'waiting' || s.conn === 'closed') {
       switch (s.media) {
         case 'idle':

@@ -289,8 +289,10 @@ Every message is a flat JSON object with a `"type"` field. Numbers are JSON numb
 `GET /mode` returns `normal` or `congress` for the join page. The browser checks
 `welcome.status.session.congressMode` before requesting media. In Congress mode
 the iPad never captures or sends video. Audio still works. Only the driver can
-show a message or opt into sending video. The iPad clears the message when
-control changes. The robot accepts drive and pole commands without video in
+show a message or opt into sending video. The iPad answers viewer video offers
+as inactive. Changing drivers clears the message and revokes video sharing.
+Sharing again requires a new offer as driver.
+The robot accepts drive and pole commands without video in
 this mode. Changing modes stops the robot and closes the sessions.
 
 **Client → server**
