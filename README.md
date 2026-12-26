@@ -77,8 +77,10 @@ In normal mode, opening settings starts the camera preview. In Congress mode it 
 
 In Congress mode the iPad camera stays off. Audio still works. The driver can type up to
 100 characters in **Message on the iPad** and choose **Show on iPad** or **Clear**.
-On HTTPS, **Use my camera** shares the driver's video until they choose **Return to text**.
-The app clears the message and stops sharing video when the driver leaves or gives up control.
+Press Enter to send and keep typing. Press Esc to return to keyboard driving.
+On HTTPS, **Use my camera** shares the driver's video. **Return to text**, **Show on iPad**,
+**Clear** and reconnecting all stop the camera. The app clears the message and stops
+sharing video when the driver leaves or gives up control.
 
 The robot accepts motion without either camera, even if **Require video for driving** is on
 in normal mode. Keep the robot in sight or arrange for someone nearby to guide you.

@@ -83,7 +83,7 @@ const state = {
   rtt: null,
   // media
   congressMode: null, // Hide the camera choice until the iPad reports its mode.
-  acquiring: false,
+  acquiring: null,
   media: 'idle',           // see RtcSession
   mediaDetail: '',
   hasRemoteVideo: false,
@@ -242,7 +242,7 @@ function handleMessage(m) {
       update({
         conn: 'joined',
         congressMode,
-        acquiring: false,
+        acquiring: null,
         insecureReason: state.acquiring && !state.localStream
           ? 'Reconnected while waiting for permission. You joined receive-only.'
           : state.insecureReason,
@@ -413,14 +413,14 @@ async function startMedia() {
   if (request && !state.localStream && canCaptureMedia()) {
     const video = !congressMode && els.inSendCam.checked;
     const audio = els.inSendMic.checked;
-    update({ acquiring: true });
+    update({ acquiring: video ? 'video' : audio ? 'audio' : null });
     const isCurrent = () => state.conn === 'joined' && state.clientId === clientId && state.congressMode === congressMode;
     const { stream, error } = await acquireLocalMedia({ video, audio }, isCurrent);
     if (!isCurrent()) {
       stream?.getTracks().forEach((t) => t.stop());
       return;
     }
-    update({ acquiring: false });
+    update({ acquiring: null });
     if (stream) setLocalStream(stream);
     const missing = [
       video && !stream?.getVideoTracks().length && 'camera',
@@ -442,6 +442,7 @@ async function startMedia() {
 let cameraRequest = 0;
 function stopCamera() {
   cameraRequest++;
+  if (state.congressMode && state.acquiring === 'video') update({ acquiring: null });
   const stream = state.localStream;
   const video = stream?.getVideoTracks()[0];
   if (!video) return false;
@@ -468,18 +469,18 @@ async function toggleLocal(kind) {
     return;
   }
   if (state.acquiring || state.conn !== 'joined' || !canCaptureMedia()) return;
-  update({ acquiring: true });
+  update({ acquiring: kind });
   const request = cameraRequest;
   const { stream: got, error } = await acquireLocalMedia({ video: kind === 'video', audio: kind === 'audio' });
   if (clientId !== state.clientId || state.conn !== 'joined') {
     got?.getTracks().forEach((t) => t.stop());
     return;
   }
-  update({ acquiring: false });
   if (state.congressMode && kind === 'video' && (state.role !== 'driver' || request !== cameraRequest)) {
     got?.getTracks().forEach((t) => t.stop());
     return;
   }
+  update({ acquiring: null });
   if (!got) {
     ui.toast(`${kind === 'video' ? 'Camera' : 'Microphone'}: ${describeMediaError(error)}.`, 'error');
     return;
@@ -509,7 +510,7 @@ async function onConnect(e) {
   store.set('localStorage', 'double.name', name);
   store.set('localStorage', 'double.code', code);
   requestMediaOnJoin = true;
-  update({ name, code, connectBusy: true, connectError: null, insecureReason: null, acquiring: false });
+  update({ name, code, connectBusy: true, connectError: null, insecureReason: null, acquiring: null });
 
   // Inside the click: lets the remote <video> play with sound later (autoplay policies).
   els.remoteVideo.muted = false;
@@ -558,15 +559,17 @@ function wire() {
   }
   window.addEventListener('pointerdown', resumeKeyboard);
   window.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') resumeKeyboard();
+    if (event.key !== 'Escape' || event.isComposing) return;
+    if (event.target === els.displayText) els.displayText.blur();
+    resumeKeyboard();
   });
   els.displayText.addEventListener('focus', () => controls.halt({ clearInputs: true }));
+  els.displayText.addEventListener('blur', () => update({}));
   els.messageForm.addEventListener('submit', (e) => {
     e.preventDefault();
     if (state.conn !== 'joined' || !state.congressMode || state.role !== 'driver') return;
-    if (send({ type: 'displayText', text: els.displayText.value })) {
-      if (stopCamera()) rtc.restart(state.localStream);
-      els.displayText.blur();
+    if (send({ type: 'displayText', text: els.displayText.value }) && stopCamera()) {
+      rtc.restart(state.localStream);
     }
   });
   els.clearText.addEventListener('click', () => {

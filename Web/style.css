@@ -536,3 +536,24 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   .congress #self-view { top: auto; right: 8px; bottom: calc(var(--safe-b) + 234px); width: 76px; max-height: 48px; }
   .congress #controls { padding-top: 6px; }
 }
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .congress #stage { padding: 4px calc(var(--safe-r) + 10px) 4px calc(var(--safe-l) + 10px); }
+  .congress-head { gap: 10px; font-size: 13px; }
+  .congress-head img { width: 48px; }
+  .congress-head br { display: none; }
+  #congress-status { margin-left: 10px; }
+  #message-form {
+    margin-top: 4px; padding: 6px; gap: 6px;
+    grid-template-columns: auto minmax(0, 1fr); align-items: center;
+  }
+  #message-form label { font-size: 26px; }
+  #display-text { padding: 8px; }
+  .message-buttons { grid-column: 1 / -1; }
+  .congress #controls { grid-template-areas: "joy hint actions" "joy tools actions"; }
+  .congress .drive-hint {
+    grid-area: hint; position: static; transform: none; justify-self: center;
+    max-width: 100%; padding: 3px 6px; white-space: normal; text-align: center;
+  }
+  .congress #self-view { top: calc(var(--safe-t) + 50px); bottom: auto; right: calc(var(--safe-r) + 8px); width: 56px; max-height: 32px; }
+}

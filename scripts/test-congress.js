@@ -60,13 +60,16 @@
     media.getUserMedia = () => new Promise((resolve) => { grant = resolve; });
     get('share-camera').click();
     await Promise.resolve();
+    check(get('congress-status').textContent.includes('camera permission'), 'Missing camera permission notice');
     get('btn-mic').click();
     check(!mic.enabled, 'Could not mute while waiting for camera permission');
     get('display-text').value = 'Text wins';
     get('message-form').requestSubmit();
+    await Promise.resolve();
+    check(!get('congress-status').textContent.includes('camera permission'), 'Stale camera permission notice');
     grant(new MediaStream([late]));
     await waitFor(() => late.readyState === 'ended', 'Late permission replaced the message');
-    // A repeat that began inside the editor must never become a steering command.
+    // Keep typing after Enter, then leave the editor while holding an arrow key.
     const send = WebSocket.prototype.send;
     let steered = false;
     const arrow = { bubbles: true, code: 'ArrowLeft', key: 'ArrowLeft' };
@@ -77,8 +80,15 @@
         else send.call(this, data);
       };
       get('display-text').focus();
-      get('display-text').dispatchEvent(new KeyboardEvent('keydown', arrow));
       get('message-form').requestSubmit();
+      const letter = { bubbles: true, code: 'KeyW', key: 'w' };
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', letter));
+      await new Promise((resolve) => setTimeout(resolve, 160));
+      document.activeElement.dispatchEvent(new KeyboardEvent('keyup', letter));
+      check(!steered && document.activeElement === get('display-text'), 'Sending text exposed drive keys');
+      get('display-text').dispatchEvent(new KeyboardEvent('keydown', arrow));
+      get('display-text').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
+      check(document.activeElement !== get('display-text'), 'Escape did not leave the editor');
       document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { ...arrow, repeat: true }));
       await new Promise((resolve) => setTimeout(resolve, 160));
       check(!steered, 'An editing key repeat started steering');
@@ -90,7 +100,6 @@
       window.__double.sig.start();
       await waitFor(() => !get('btn-estop').disabled, 'Failed to rejoin Congress mode');
       check(document.activeElement === get('display-text'), 'Reconnection moved focus out of the editor');
-      const letter = { bubbles: true, code: 'KeyW', key: 'w' };
       document.activeElement.dispatchEvent(new KeyboardEvent('keydown', letter));
       await new Promise((resolve) => setTimeout(resolve, 160));
       document.activeElement.dispatchEvent(new KeyboardEvent('keyup', letter));
@@ -117,6 +126,7 @@
     media.getUserMedia = () => new Promise((resolve) => { grant = resolve; });
     get('btn-mic').click();
     await Promise.resolve();
+    check(get('congress-status').textContent.includes('microphone permission'), 'Missing mic permission notice');
     get('share-camera').click();
     check(secondCamera.readyState === 'ended', 'Could not stop camera during microphone prompt');
     grant(new MediaStream([secondMic]));
@@ -125,10 +135,28 @@
 
     media.getUserMedia = async () => new MediaStream([shared]);
     get('share-camera').click();
-    await waitFor(() => local()?.getVideoTracks()[0] === shared, 'Camera did not start before release');
-    get('btn-control').click();
-    await waitFor(() => shared.readyState === 'ended', 'Release left the driver camera on');
-    check(get('message-form').hidden && get('display-text').value === '', 'Viewer kept the draft');
+    await waitFor(() => local()?.getVideoTracks()[0] === shared, 'Camera did not start before takeover');
+    const editor = get('display-text');
+    editor.focus();
+    editor.value = 'Unfinished message';
+    const other = new WebSocket(`ws://${location.host}/ws`);
+    try {
+      other.onopen = () => other.send(JSON.stringify({
+        type: 'join', v: 1, code: get('in-code').value, clientKey: 'takeover-test', wantControl: false,
+      }));
+      other.onmessage = ({ data }) => {
+        if (JSON.parse(data).type === 'welcome') other.send('{"type":"takeControl"}');
+      };
+      await waitFor(() => shared.readyState === 'ended', 'Takeover left the driver camera on');
+      check(editor.value === '' && editor.readOnly, 'Viewer kept an editable draft');
+      check(document.activeElement === editor, 'Takeover turned typing into keyboard shortcuts');
+      const space = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'Space', key: ' ' });
+      check(editor.dispatchEvent(space), 'Space triggered E-STOP while typing after takeover');
+      editor.blur();
+      await waitFor(() => get('message-form').hidden, 'Viewer kept the message form after blur');
+    } finally {
+      other.close();
+    }
     // An access code change brings the join form back. A fresh choice overrides retained tracks.
     if (get('in-code').value) {
       window.__double.state.code = 'expired';

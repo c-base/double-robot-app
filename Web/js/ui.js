@@ -315,14 +315,18 @@ export function createUI(els) {
     // Keep the focused editor mounted during a retry. Typing must never become driving.
     const joined = s.conn === 'joined';
     const congress = s.congressMode && s.joinedOnce;
-    els.clearText.disabled = els.showText.disabled = !joined;
-    if (!joined) els.shareCamera.disabled = true;
+    const driver = s.role === 'driver';
+    els.clearText.disabled = els.showText.disabled = !joined || !driver;
+    if (!joined || !driver) els.shareCamera.disabled = true;
     els.congress.hidden = !congress;
-    els.messageForm.hidden = s.role !== 'driver';
+    // On takeover, keep typing (including Space) inside the cleared field until blur.
+    els.displayText.readOnly = !driver;
+    els.messageForm.hidden = !driver && document.activeElement !== els.displayText;
     if (congress) {
       const problem = ['failed', 'unavailable', 'full', 'reconnecting'].includes(s.media);
       els.congressStatus.textContent = !joined ? 'Reconnecting…'
-        : s.acquiring && s.media === 'idle' ? 'Waiting for microphone permission…'
+        : s.acquiring === 'video' ? 'Waiting for camera permission…'
+        : s.acquiring === 'audio' ? 'Waiting for microphone permission…'
         : problem ? 'Media unavailable. Controls still work.'
         : s.role !== 'driver' ? 'Take control to post a message.'
         : s.localStream?.getVideoTracks().length ? 'Sharing your camera' : 'Drive without video';
@@ -422,7 +426,8 @@ export function createUI(els) {
     els.connectInsecure.hidden = !insecure;
     if (insecure) {
       els.connectInsecure.replaceChildren(
-        text('Not secure: your camera and mic can\'t be sent from this page. You can still listen and drive. '),
+        text("This page is insecure. You can't share your camera or microphone. "),
+        text(s.congressMode ? 'You can still listen and drive. ' : 'You can still watch, listen and drive. '),
         ...secureLinks(s.code),
       );
       els.inSendCam.closest('fieldset').hidden = true;
