@@ -55,7 +55,7 @@ struct SettingsView: View {
             .pickerStyle(.segmented)
             Toggle("CCC Congress mode", isOn: $settings.congressMode)
             if settings.congressMode {
-                Text("40C3 · iPad camera off. The driver can show a message or share their camera. Driving works without video. Changing modes stops the robot and reconnects browsers.")
+                Text("40C3 · Robot camera off. The driver can show a message or share their camera. Driving works without video. Changing modes stops the robot and reconnects browsers.")
                     .font(.custom("Hack-Regular", size: 15))
                     .foregroundStyle(CongressTheme.green)
             } else {
@@ -74,8 +74,8 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("What browsers see").font(.headline.monospaced()).foregroundStyle(ConsoleTheme.silver)
                         Text("""
-                            Not mirrored. If the room isn't upright here (with the iPad in its normal \
-                            place), change the trim. Source: \(model.media.capturerName), \
+                            The preview shows the camera view without mirroring. If the room isn't upright \
+                            with the display docked, adjust the trim. Camera source \(model.media.capturerName), \
                             rotation tag \(model.media.rotation.degrees)°.
                             """)
                             .font(.callout)
@@ -101,7 +101,7 @@ struct SettingsView: View {
             if !settings.congressMode {
                 Toggle("Require video for driving", isOn: $settings.requireVideoForDriving)
             }
-            Toggle("Debug drive pad on this iPad", isOn: $settings.showDebugPad)
+            Toggle("Debug drive pad on the robot display", isOn: $settings.showDebugPad)
         }
     }
 
@@ -141,7 +141,7 @@ struct SettingsView: View {
                 ForEach(RobotSource.allCases) { Text($0.label).tag($0) }
             }
             .pickerStyle(.segmented)
-            Toggle("USB port power (charges the iPad)", isOn: $settings.robotHeadPower)
+            Toggle("USB port power (charges the display)", isOn: $settings.robotHeadPower)
             LabeledContent("Status", value: model.robotStatus.connected ? RobotStatusCard.details(model.robotStatus) : "not connected")
             if let firmware = model.robotStatus.firmware { LabeledContent("Firmware", value: firmware) }
             if let serial = model.robotStatus.serial { LabeledContent("Serial", value: serial) }

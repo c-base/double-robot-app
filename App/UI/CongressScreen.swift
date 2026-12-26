@@ -12,7 +12,7 @@ struct CongressHeading: View {
             Text("40C3")
                 .font(.custom("Jersey10-Regular", size: 80))
                 .foregroundStyle(CongressTheme.green)
-            Label("iPad camera off", systemImage: "video.slash")
+            Label("Robot camera off", systemImage: "video.slash")
                 .font(.custom("Hack-Regular", size: 20))
                 .foregroundStyle(CongressTheme.neutral)
         }

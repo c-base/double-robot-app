@@ -212,11 +212,11 @@ import Testing
         driver.receive(driveJSON(1, 0))
         try await eventually { await robot.lastDrive.throttle == 0.6 }
 
-        // The app's E-STOP is reported as the iPad.
+        // The local operator has a readable name and a stable client ID.
         await hub.emergencyStop()
         let local = try await driverReader.next("estop")
         #expect(local["by"] as? String == "local-ipad")
-        #expect(local["byName"] as? String == "iPad")
+        #expect(local["byName"] as? String == "Local operator")
         await hub.stop()
     }
 
@@ -635,7 +635,7 @@ import Testing
         await hub.localTakeControl()  // allowed even with takeover off
         let role = try await reader.next("role")
         #expect(role["driverId"] as? String == "local-ipad")
-        #expect(role["driverName"] as? String == "iPad")
+        #expect(role["driverName"] as? String == "Local operator")
         #expect(role["role"] as? String == "viewer")
 
         #expect(await hub.localDrive(throttle: 1, turn: 1) == .accepted)

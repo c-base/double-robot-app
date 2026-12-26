@@ -12,6 +12,8 @@
   };
   check(location.hostname === 'localhost' && !get('connect-overlay').hidden, 'Open the simulator join page');
   check(get('in-send-cam').closest('label').hidden, 'Congress mode must hide the camera checkbox');
+  check(get('message-form').querySelector('label').textContent === 'Robot display', 'Wrong display label');
+  check(get('message-form').querySelector('[type=submit]').textContent === 'Show message', 'Wrong submit label');
   const media = navigator.mediaDevices;
   const original = media.getUserMedia;
   const audio = new AudioContext();
@@ -42,7 +44,7 @@
     };
     get('in-send-mic').checked = true;
     get('connect-form').requestSubmit();
-    await waitFor(() => remote.getAudioTracks().length, 'No iPad audio track');
+    await waitFor(() => remote.getAudioTracks().length, 'No robot audio track');
     check(!requestedVideo && !remote.getVideoTracks().length, 'Unexpected video on join');
     get('share-camera').click();
     await waitFor(() => local()?.getVideoTracks()[0] === camera, 'Driver camera did not start');
@@ -52,7 +54,7 @@
       const stats = await outgoing.sender.getStats();
       return [...stats.values()].some((s) => s.type === 'outbound-rtp' && s.framesSent > 0);
     }, 'Driver video did not reach the outgoing stream');
-    check(!remote.getVideoTracks().length, 'iPad sent video');
+    check(!remote.getVideoTracks().length, 'Robot sent video');
     const send = WebSocket.prototype.send;
     let revoked = false;
     try {
@@ -205,10 +207,10 @@
         other.send(JSON.stringify({ type: 'offer', sdp: offer.sdp, ...options }));
         await waitFor(() => answer, 'No answer to video offer');
         await viewer.setRemoteDescription({ type: 'answer', sdp: answer });
-        check(sound.currentDirection === 'recvonly', 'Lost iPad audio');
+        check(sound.currentDirection === 'recvonly', 'Lost robot audio');
         check(video.currentDirection === 'inactive', reason);
       }
-      await expectAudioOnly({ shareCamera: true }, 'iPad accepted viewer video');
+      await expectAudioOnly({ shareCamera: true }, 'Robot accepted viewer video');
       other.send('{"type":"takeControl"}');
       await waitFor(() => shared.readyState === 'ended', 'Takeover left the driver camera on');
       check(editor.value === '' && editor.readOnly, 'Viewer kept an editable draft');

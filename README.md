@@ -75,10 +75,10 @@ Hold the top right corner for two seconds and turn on **CCC Congress mode** unde
 The iPad remembers the setting. Changing modes stops the robot and reconnects browsers.
 In normal mode, opening settings starts the camera preview. In Congress mode it stays off.
 
-In Congress mode the iPad camera stays off. Audio still works. The driver can type up to
-100 characters in **Message on the iPad** and choose **Show on iPad** or **Clear**.
+In Congress mode the robot camera stays off. Audio still works. The driver can type up to
+100 characters in **Robot display** and choose **Show message** or **Clear**.
 Press Enter to send and keep typing. Press Esc to return to keyboard driving.
-On HTTPS, **Use my camera** shares the driver's video. **Return to text**, **Show on iPad**,
+On HTTPS, **Use my camera** shares the driver's video. **Return to text**, **Show message**,
 **Clear** and reconnecting all stop the camera. The app clears the message and stops
 sharing video when the driver leaves or gives up control.
 

@@ -151,7 +151,7 @@ final class TestPatternCapturer: RTCVideoCapturer, LocalCapturer, @unchecked Sen
         let clock = Self.clockFormatter.string(from: Date())
         text(clock, at: CGPoint(x: size.width / 2, y: size.height * 0.24), size: 56, color: .white, weight: .semibold,
              monospaced: true)
-        let info = "iPad test pattern · \(settings.docked ? "docked" : "auto") · tag \(tag)° · trim \(settings.trim)° · #\(frameIndex)"
+        let info = "Robot camera test · \(settings.docked ? "docked" : "auto") · tag \(tag)° · trim \(settings.trim)° · #\(frameIndex)"
         text(info, at: CGPoint(x: size.width / 2, y: size.height * 0.78), size: 22, color: .lightGray, weight: .regular)
     }
 

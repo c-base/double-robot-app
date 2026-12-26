@@ -321,7 +321,7 @@ final class AppModel {
                 lastDrivePublish = now
             }
         case .emergencyStop(let by):
-            note("STOP from \(by?.rawValue ?? "iPad")")
+            note("STOP from \(by?.rawValue ?? "Local operator")")
             emergencyStopped(by: by)
         case .robotStatus(let status):
             if status.connected != robotStatus.connected {
@@ -335,7 +335,7 @@ final class AppModel {
 
     private func emergencyStopped(by client: ClientID?) {
         emergencyStopCount += 1
-        let name = client.map { id in clients.first { $0.id == id }?.name ?? "Guest" } ?? "iPad"
+        let name = client.map { id in clients.first { $0.id == id }?.name ?? "Guest" } ?? "Local operator"
         let notice = EmergencyStopNotice(by: name)
         emergencyStopNotice = notice
         noticeExpiry?.cancel()
@@ -422,6 +422,6 @@ final class AppModel {
 
 struct EmergencyStopNotice: Equatable {
     let id = UUID()
-    /// Who pressed it: a browser's name, "Guest" or "iPad".
+    /// Who pressed it: a browser's name, "Guest" or "Local operator".
     let by: String
 }

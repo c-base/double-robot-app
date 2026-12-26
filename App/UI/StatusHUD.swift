@@ -21,12 +21,12 @@ struct StatusHUD: View {
                 reading(robot.kickstand == .retracted ? .green : .yellow, "Stand", robot.kickstand.rawValue)
                 if let pole = robot.poleHeight { reading(nil, "Pole", percent(pole)) }
             }
-            reading(ipad.thermal == .nominal || ipad.thermal == .fair ? nil : .orange, "iPad",
+            reading(ipad.thermal == .nominal || ipad.thermal == .fair ? nil : .orange, "Display",
                  [ipad.battery.map(percent), ipad.thermal == .nominal ? nil : ipad.thermal.rawValue]
                     .compactMap { $0 }.joined(separator: " "))
             reading(nil, "Browsers", "\(model.remoteClients.count)")
             if let driver = model.driver {
-                reading(nil, "Driver", driver.name ?? (driver.isLocal ? "iPad" : "Guest"), prominent: true)
+                reading(nil, "Driver", driver.name ?? (driver.isLocal ? "Local operator" : "Guest"), prominent: true)
             }
             if let drive = driveText { reading(.green, "Drive", drive) }
             if let pose = model.simulatedPose {

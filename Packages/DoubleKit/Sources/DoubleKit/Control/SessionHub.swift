@@ -207,7 +207,7 @@ public actor SessionHub {
 
     /// Makes the iPad's local pad the driver. Always allowed (ignores `allowTakeover`).
     public func localTakeControl() async {
-        roster.joinLocal(id: .localPad, name: "iPad", now: .now)
+        roster.joinLocal(id: .localPad, name: "Local operator", now: .now)
         if case .success(let change?) = roster.takeControl(.localPad, allowTakeover: true) {
             await applyDriverChange(change)
         } else {
@@ -492,7 +492,7 @@ public actor SessionHub {
     private func emergencyStop(by id: ClientID?) async {
         eventSink.yield(.emergencyStop(by: id))
         let by = id ?? .localPad
-        let byName = roster.member(by)?.name ?? (by == .localPad ? "iPad" : nil)
+        let byName = roster.member(by)?.name ?? (by == .localPad ? "Local operator" : nil)
         await driveLoop.eStop()
         let text = ServerMessage.estop(by: by, byName: byName).jsonText()
         for connection in connections.values where connection.joined {

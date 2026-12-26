@@ -264,7 +264,7 @@ function handleMessage(m) {
           m.role === 'driver' ? 'good' : 'info');
       } else if (wasDriver && m.role === 'driver') {
         if (congressMode && els.displayText.value) {
-          ui.toast('Reconnected. Send your message again to show it on the iPad.', 'info', 5000);
+          ui.toast('Reconnected. Send your message again to show it on the robot display.', 'info', 5000);
         } else {
           ui.toast('Reconnected. You are still driving.', 'good');
         }
@@ -304,7 +304,7 @@ const LOCAL_PAD_ID = 'local-ipad';
 function handleRole(m) {
   const prev = state.role;
   const role = m.role === 'driver' ? 'driver' : 'viewer';
-  const who = m.driverId === LOCAL_PAD_ID ? 'The iPad' : (m.driverName || 'Someone');
+  const who = m.driverId === LOCAL_PAD_ID ? 'The local operator' : (m.driverName || 'Someone');
   update({
     role,
     driverId: m.driverId ?? null,
@@ -325,7 +325,7 @@ function handleRole(m) {
     if (m.reason === 'left') ui.toast('The driver left. Use "Take control" to drive.');
     else if (m.reason === 'released') ui.toast('The driver released control.');
     else if (m.reason === 'reclaimed') ui.toast(`${who} reconnected and is driving again.`);
-    else if (m.driverId === LOCAL_PAD_ID) ui.toast('The iPad took control.', 'warn');
+    else if (m.driverId === LOCAL_PAD_ID) ui.toast('The local operator took control.', 'warn');
     else if (m.driverId) ui.toast(`${who} is driving now.`);
   }
 }
@@ -337,7 +337,7 @@ let estopTimer = 0;
 function handleEStop(m) {
   controls?.remoteStop();
   const who = m.by === state.clientId ? 'you'
-    : m.by === LOCAL_PAD_ID ? 'the iPad'
+    : m.by === LOCAL_PAD_ID ? 'the local operator'
       : (m.byName || 'another user');
   update({ estop: { who, at: performance.now() } });
   clearTimeout(estopTimer);

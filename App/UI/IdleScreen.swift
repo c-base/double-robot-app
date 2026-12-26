@@ -23,7 +23,7 @@ struct IdleScreen: View {
             }
 
             if model.browserURLs.isEmpty {
-                Label("No network. Connect the iPad to Wi-Fi.", systemImage: "wifi.slash")
+                Label("No network. Connect the robot display to Wi-Fi.", systemImage: "wifi.slash")
                     .font(.title2.bold())
                     .foregroundStyle(.orange)
             } else {
@@ -116,7 +116,7 @@ struct RobotStatusCard: View {
                         .font(.callout)
                         .foregroundStyle(.white.opacity(0.78))
                 }
-                Text("Pair the robot in Settings › Bluetooth (\"Double …\"), then dock the iPad.")
+                Text("Pair the robot in Settings › Bluetooth (\"Double …\"), then dock the display.")
                     .font(.callout)
                     .foregroundStyle(.white.opacity(0.78))
             }

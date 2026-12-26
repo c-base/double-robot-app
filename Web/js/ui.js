@@ -112,7 +112,7 @@ function secureLinks(code) {
   return [
     text('To share your camera or microphone, open '),
     link(url, url.split('#')[0]),
-    text(' and accept the certificate warning. If that page won\'t connect (iPhone/iPad), '),
+    text(' and accept the certificate warning. If that page won\'t connect on iOS, '),
     link(certURL(), 'install the robot\'s certificate'),
     text(' and trust it first.'),
   ];
@@ -197,7 +197,7 @@ export function createUI(els) {
     else {
       const label = [known(ipad.battery) && pct(ipad.battery), hot].filter(Boolean).join(' · ');
       chip(els.st.ipad, label || '–', THERMAL_TONE[ipad.thermal] ?? '',
-        `iPad battery ${known(ipad.battery) ? pct(ipad.battery) : 'unknown'}, thermal ${ipad.thermal ?? 'unknown'}`);
+        `Display battery ${known(ipad.battery) ? pct(ipad.battery) : 'unknown'}, thermal ${ipad.thermal ?? 'unknown'}`);
       els.st.ipad.querySelector('.bolt').hidden = !ipad.charging || !known(ipad.battery);
     }
 
@@ -217,7 +217,7 @@ export function createUI(els) {
     els.st.role.hidden = !role;
     if (role) {
       els.st.role.dataset.role = role;
-      const who = s.driverId === LOCAL_PAD_ID ? 'iPad' : (s.driverName || 'someone');
+      const who = s.driverId === LOCAL_PAD_ID ? 'Local operator' : (s.driverName || 'someone');
       const otherDriver = role === 'viewer' && s.driverId ? ` · ${who} driving` : '';
       els.st.role.textContent = role === 'driver' ? 'Driver' : `Viewer${otherDriver}`;
     }
@@ -353,9 +353,9 @@ export function createUI(els) {
       els.banner.replaceChildren(
         text('Can\'t reach the robot over the secure connection. If you clicked through a certificate warning, '),
         link(certURL(), 'install the robot\'s certificate'),
-        text(' and trust it (iPhone/iPad: Settings › General › About › Certificate Trust Settings), or open '),
+        text(' and trust it on iOS under Settings › General › About › Certificate Trust Settings, or open '),
         link(plain, plain),
-        text(' to watch and drive without sending your camera.'),
+        text(s.congressMode ? ' to listen and drive.' : ' to watch and drive without sending your camera.'),
       );
     } else if (s.insecureReason && s.joinedOnce) {
       els.banner.hidden = false;
@@ -416,8 +416,8 @@ export function createUI(els) {
     els.inSendCam.closest('label').hidden = s.congressMode !== false;
     $('connect-title').textContent = s.congressMode ? '40C3 · double robot' : 'double robot';
     $('connect-sub').textContent = s.congressMode
-      ? 'The iPad camera is off. You can drive, post a message or share your camera after joining.'
-      : 'Use the code on the iPad if required.';
+      ? 'The robot camera is off. You can drive, post a message or share your camera after joining.'
+      : 'If prompted, enter the code shown on the robot display.';
     els.connectBtn.disabled = s.connectBusy;
     els.connectBtn.textContent = s.connectBusy ? 'Connecting…' : 'Connect';
     els.connectError.hidden = !s.connectError;
