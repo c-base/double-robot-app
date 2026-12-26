@@ -119,7 +119,7 @@ export class RtcSession {
       pc = new RTCPeerConnection({ iceServers: this.#iceServers, bundlePolicy: 'max-bundle' });
     } catch (err) {
       console.error('[rtc] cannot create peer connection', err);
-      this.#state('failed', 'Could not start video.');
+      this.#offerFailed('Could not start the media connection.');
       return;
     }
     this.#pc = pc;
@@ -200,7 +200,18 @@ export class RtcSession {
     } catch (err) {
       if (gen !== this.#gen) return;
       console.error('[rtc] offer failed', err);
-      this.#state('failed', 'Could not create a video offer.');
+      this.#offerFailed('Could not create a media offer.');
+    }
+  }
+
+  // A replacement offer also carries audio. Recover from either end failing to negotiate it.
+  #offerFailed(detail) {
+    this.close();
+    if (this.#offerFailures++ < OFFER_FAILED_MAX_RETRIES) {
+      this.#state('reconnecting', detail + ' Retrying…');
+      this.#scheduleRestart(OFFER_FAILED_RETRY_MS);
+    } else {
+      this.#state('failed', detail);
     }
   }
 
@@ -255,13 +266,7 @@ export class RtcSession {
         this.#scheduleRestart(MEDIA_FULL_RETRY_MS);
         return true;
       case 'offer_failed':
-        this.close();
-        if (this.#offerFailures++ < OFFER_FAILED_MAX_RETRIES) {
-          this.#state('reconnecting', 'The robot could not start video. Retrying…');
-          this.#scheduleRestart(OFFER_FAILED_RETRY_MS);
-        } else {
-          this.#state('failed', 'The robot could not start video.');
-        }
+        this.#offerFailed('The robot could not start the media connection.');
         return true;
       default:
         return false;

@@ -203,8 +203,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     if (now - lastEStop < 300) return;   // pointerdown + click from the same press
     lastEStop = now;
     send({ type: 'stop' });
-    // `stop` already zeroes drive and pole on the server. Inputs aren't cleared: a held key or
-    // stick must really be released (a cleared key would come back with the next auto-repeat).
+    // The server stops drive and pole. Keep tracking held inputs until the driver releases them.
     lastSentNonZero = false;
     stopPole(undefined, { silent: true });
     latched();

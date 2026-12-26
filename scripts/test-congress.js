@@ -32,10 +32,12 @@
   let requestedVideo = false;
   const addTransceiver = RTCPeerConnection.prototype.addTransceiver;
   let outgoing;
+  let microphone;
   try {
     RTCPeerConnection.prototype.addTransceiver = function (track, init) {
       const transceiver = addTransceiver.call(this, track, init);
       if (track === camera) outgoing = transceiver;
+      if (track === mic) microphone = transceiver;
       return transceiver;
     };
     media.getUserMedia = async ({ video }) => {
@@ -56,20 +58,31 @@
     }, 'Driver video did not reach the outgoing stream');
     check(!remote.getVideoTracks().length, 'Robot sent video');
     const send = WebSocket.prototype.send;
+    const createOffer = RTCPeerConnection.prototype.createOffer;
     let revoked = false;
     try {
       WebSocket.prototype.send = function (data) {
         if (JSON.parse(data).type === 'returnToText') revoked = true;
         return send.call(this, data);
       };
+      // The first audio-only offer fails. The display must change immediately and audio recover.
+      RTCPeerConnection.prototype.createOffer = async () => {
+        RTCPeerConnection.prototype.createOffer = createOffer;
+        throw new Error('Simulated offer failure on return to text');
+      };
       get('share-camera').focus();
       get('share-camera').click();
       check(revoked, 'Return to text waited for a new media offer');
+      check(camera.readyState === 'ended', 'Returning to text left the camera on');
+      await waitFor(() => window.__double.state.media === 'connected' &&
+        microphone?.currentDirection === 'sendrecv' &&
+        remote.getAudioTracks().some((track) => track.readyState === 'live'),
+        'Two-way audio did not recover after returning to text');
     } finally {
+      RTCPeerConnection.prototype.createOffer = createOffer;
       WebSocket.prototype.send = send;
     }
     check(document.activeElement === get('display-text'), 'Return to text exposed drive keys');
-    check(camera.readyState === 'ended', 'Returning to text left the camera on');
     check(local().getAudioTracks()[0] === mic && mic.readyState === 'live', 'Lost the microphone');
 
     let grant;
