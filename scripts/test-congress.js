@@ -5,7 +5,7 @@
   const check = (condition, message) => { if (!condition) throw new Error(message); };
   const waitFor = async (test, message) => {
     const start = performance.now();
-    while (!test()) {
+    while (!(await test())) {
       check(performance.now() - start < 8000, message);
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -27,7 +27,14 @@
   const remote = get('remote-video').srcObject;
   const local = () => get('self-view').srcObject;
   let requestedVideo = false;
+  const addTransceiver = RTCPeerConnection.prototype.addTransceiver;
+  let outgoing;
   try {
+    RTCPeerConnection.prototype.addTransceiver = function (track, init) {
+      const transceiver = addTransceiver.call(this, track, init);
+      if (track === camera) outgoing = transceiver;
+      return transceiver;
+    };
     media.getUserMedia = async ({ video }) => {
       requestedVideo ||= !!video;
       return new MediaStream([video ? camera : mic]);
@@ -39,6 +46,11 @@
     get('share-camera').click();
     await waitFor(() => local()?.getVideoTracks()[0] === camera, 'Driver camera did not start');
     await waitFor(() => remote.getAudioTracks().length, 'No audio after camera opt-in');
+    await waitFor(async () => {
+      if (outgoing?.currentDirection !== 'sendonly') return false;
+      const stats = await outgoing.sender.getStats();
+      return [...stats.values()].some((s) => s.type === 'outbound-rtp' && s.framesSent > 0);
+    }, 'Driver video did not reach the outgoing stream');
     check(!remote.getVideoTracks().length, 'iPad sent video');
     get('share-camera').click();
     check(camera.readyState === 'ended', 'Returning to text left the camera on');
@@ -129,6 +141,7 @@
     }
     return 'Congress camera and control checks passed';
   } finally {
+    RTCPeerConnection.prototype.addTransceiver = addTransceiver;
     media.getUserMedia = original;
     clearInterval(draw);
     for (const track of [mic, camera, late, shared, secondMic, secondCamera]) track.stop();

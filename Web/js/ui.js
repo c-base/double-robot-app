@@ -386,7 +386,7 @@ export function createUI(els) {
         hint = 'Robot offline: driving is unavailable';
         tone = 'bad';
       } else if (s.keyboardPaused) {
-        hint = 'Congress mode ended. Click or press Esc to resume keyboard controls.';
+        hint = 'Keyboard controls paused. Click or press Esc to resume.';
       } else if (s.role === 'driver' && robot.kickstand === 'deployed') {
         hint = 'Parked: press Stand to drive';
       }

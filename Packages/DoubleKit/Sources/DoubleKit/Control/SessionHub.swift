@@ -152,13 +152,19 @@ public actor SessionHub {
     public func updateConfig(_ config: HubConfig) async {
         let modeChanged = self.config.congressMode != config.congressMode
         self.config = config
-        // New sessions negotiate media under the new mode and start with a blank display.
+        // While teardown is suspended, fold new settings into the same transition.
+        // Keep joins closed until the drive loop has the latest limits.
+        guard !changingMode else { return }
         defer { if modeChanged { changingMode = false } }
         if modeChanged {
             changingMode = true
             await closeSessions()
         }
-        await driveLoop.setLimits(Self.driveLimits(config: config, timings: timings, hasMedia: media != nil))
+        while true {
+            let latest = self.config
+            await driveLoop.setLimits(Self.driveLimits(config: latest, timings: timings, hasMedia: media != nil))
+            if self.config == latest { return }
+        }
     }
 
     public var driverID: ClientID? { roster.driverID }

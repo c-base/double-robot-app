@@ -487,6 +487,37 @@ import Testing
         await hub.stop()
     }
 
+    @Test func switchingBackDuringCongressTeardownKeepsNormalVideoRequirement() async throws {
+        let (resume, gate) = AsyncStream.makeStream(of: Void.self)
+        defer { gate.finish() }
+        let media = FakeMedia { for await _ in resume {} }
+        let normal = HubConfig(requireCode: false)
+        let hub = await makeHub(media: media, config: normal)
+        let (driver, reader, _) = try await joined(hub, key: "d")
+        driver.receive(#"{"type":"offer","sdp":"x"}"#)
+        _ = try await reader.next("answer")
+
+        let enable = Task { await hub.updateConfig(HubConfig(requireCode: false, congressMode: true)) }
+        try await eventually { !media.calls.left.isEmpty }
+        await hub.updateConfig(normal)
+        let early = FakeTransport()
+        early.drop()
+        await hub.serve(early, secure: true)
+        #expect(early.closeCode == HubCloseCode.serverStopping)
+        gate.finish()
+        await enable.value
+
+        let (next, _, _) = try await joined(hub, key: "d")
+        next.receive(driveJSON(1, 0))
+        for await event in hub.events {
+            if case .driveInput(let input) = event {
+                #expect(input.result == .videoRequired)
+                break
+            }
+        }
+        await hub.stop()
+    }
+
     @Test func congressAllowsMotionWithoutMedia() async throws {
         let hub = await makeHub(media: FakeMedia(), config: HubConfig(requireCode: false, congressMode: true))
         let (driver, _, welcome) = try await joined(hub, key: "d")

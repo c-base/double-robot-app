@@ -167,7 +167,10 @@ final class FakeMedia: MediaSignaling, @unchecked Sendable {
     private let failure = OSAllocatedUnfairLock<MediaError?>(initialState: nil)
     private let offerDelay = OSAllocatedUnfairLock<Duration>(initialState: .zero)
 
-    init() {
+    private let onLeave: @Sendable () async -> Void
+
+    init(onLeave: @escaping @Sendable () async -> Void = {}) {
+        self.onLeave = onLeave
         (events, sink) = AsyncStream.makeStream(of: MediaEvent.self)
     }
 
@@ -202,6 +205,7 @@ final class FakeMedia: MediaSignaling, @unchecked Sendable {
 
     func clientDidLeave(_ client: ClientID) async {
         state.withLock { $0.left.append(client) }
+        await onLeave()
     }
 
     func driverDidChange(_ driver: ClientID?) async {
