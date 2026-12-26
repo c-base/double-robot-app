@@ -414,8 +414,9 @@ async function startMedia() {
     const video = !congressMode && els.inSendCam.checked;
     const audio = els.inSendMic.checked;
     update({ acquiring: true });
-    const { stream, error } = await acquireLocalMedia({ video, audio });
-    if (state.clientId !== clientId || state.conn !== 'joined') {
+    const isCurrent = () => state.conn === 'joined' && state.clientId === clientId && state.congressMode === congressMode;
+    const { stream, error } = await acquireLocalMedia({ video, audio }, isCurrent);
+    if (!isCurrent()) {
       stream?.getTracks().forEach((t) => t.stop());
       return;
     }

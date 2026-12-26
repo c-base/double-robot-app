@@ -22,7 +22,7 @@ const VIDEO_CONSTRAINTS = {
  * Asks for camera and/or mic. If both fail together, tries each alone, so a busy camera
  * doesn't also cost the microphone. Returns { stream, error } (stream null if nothing worked).
  */
-export async function acquireLocalMedia({ video, audio }) {
+export async function acquireLocalMedia({ video, audio }, isCurrent = () => true) {
   if (!video && !audio) return { stream: null, error: null };
   if (!canCaptureMedia()) return { stream: null, error: new Error('insecure context') };
   const attempts = [];
@@ -31,6 +31,8 @@ export async function acquireLocalMedia({ video, audio }) {
   if (video) attempts.push({ video: VIDEO_CONSTRAINTS });
   let lastError = null;
   for (const constraints of attempts) {
+    // A previous permission prompt may have outlasted the session that requested it.
+    if (!isCurrent()) break;
     try {
       return { stream: await navigator.mediaDevices.getUserMedia(constraints), error: lastError };
     } catch (err) {

@@ -19,12 +19,24 @@
   const capture = devices.getUserMedia;
   let prompts = 0;
   try {
+    let failCapture;
     devices.getUserMedia = async () => {
       prompts++;
-      throw new DOMException('Denied', 'NotAllowedError');
+      if (prompts > 1) throw new DOMException('Missing device', 'NotFoundError');
+      return new Promise((_, reject) => {
+        failCapture = () => reject(new DOMException('Device busy', 'NotReadableError'));
+      });
     };
+    document.getElementById('in-send-cam').checked = true;
+    document.getElementById('in-send-mic').checked = true;
     document.getElementById('connect-form').requestSubmit();
-    await until(() => video.videoWidth && video.currentTime > 0.3, 'No video after permission denial');
+    await until(() => failCapture, 'No initial capture request');
+    const pending = state.clientId;
+    sig.start();
+    await until(() => state.clientId !== pending, 'Did not reconnect during capture');
+    failCapture();
+    await until(() => video.videoWidth && video.currentTime > 0.3, 'No video after reconnect');
+    if (prompts !== 1) throw new Error('A stale request retried media capture');
     video.pause();
     await until(() => !stall.hidden, 'The paused video did not stall');
     const before = state.clientId;
