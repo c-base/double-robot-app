@@ -82,7 +82,7 @@ const state = {
   limits: null,
   rtt: null,
   // media
-  congressMode: false,
+  congressMode: null, // Hide the camera choice until the iPad reports its mode.
   acquiring: false,
   media: 'idle',           // see RtcSession
   mediaDetail: '',
@@ -195,7 +195,6 @@ const sig = new Signaling({
       rtc.close();
       if (state.congressMode) stopCamera();
       els.displayText.value = '';
-      update({ acquiring: false });
     }
     const patch = { conn: s, retryInMs: info.retryInMs ?? 0, rtt: s === 'closed' ? null : state.rtt };
     if (s === 'waiting') patch.failedAttempts = state.failedAttempts + 1;
@@ -236,6 +235,10 @@ function handleMessage(m) {
       update({
         conn: 'joined',
         congressMode,
+        acquiring: false,
+        insecureReason: state.acquiring && !state.localStream
+          ? 'Reconnected while waiting for permission. You joined receive-only.'
+          : state.insecureReason,
         retryInMs: 0,
         failedAttempts: 0,
         serverStopped: false,
@@ -438,7 +441,6 @@ function stopCamera() {
 
 /** Toggles a local track; if we don't have one yet, asks for it and renegotiates. */
 async function toggleLocal(kind) {
-  if (state.acquiring || state.conn !== 'joined') return;
   const clientId = state.clientId;
   if (kind === 'video' && state.congressMode) {
     if (state.role !== 'driver') return;
@@ -454,7 +456,7 @@ async function toggleLocal(kind) {
     update({});
     return;
   }
-  if (!canCaptureMedia()) return;
+  if (state.acquiring || state.conn !== 'joined' || !canCaptureMedia()) return;
   update({ acquiring: true });
   const request = cameraRequest;
   const { stream: got, error } = await acquireLocalMedia({ video: kind === 'video', audio: kind === 'audio' });
@@ -629,7 +631,7 @@ window.addEventListener('unhandledrejection', (e) => {
 guardClientKey();
 wire();
 fetch('/mode').then((r) => r.text()).then((mode) => {
-  if (!state.showConnect || state.joinedOnce) return;
+  if (!state.showConnect || state.joinedOnce || !['congress', 'normal'].includes(mode)) return;
   els.inSendCam.checked = mode === 'normal' && state.canCapture;
   update({ congressMode: mode === 'congress' });
 }).catch(() => { /* Keep the camera unchecked until we know the mode. */ });

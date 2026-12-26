@@ -22,6 +22,8 @@
   const camera = canvas.captureStream(10).getVideoTracks()[0];
   const late = canvas.captureStream(10).getVideoTracks()[0];
   const shared = canvas.captureStream(10).getVideoTracks()[0];
+  const secondCamera = canvas.captureStream(10).getVideoTracks()[0];
+  const secondMic = audio.createMediaStreamDestination().stream.getAudioTracks()[0];
   const remote = get('remote-video').srcObject;
   const local = () => get('self-view').srcObject;
   let requestedVideo = false;
@@ -45,10 +47,34 @@
     let grant;
     media.getUserMedia = () => new Promise((resolve) => { grant = resolve; });
     get('share-camera').click();
+    await Promise.resolve();
+    get('btn-mic').click();
+    check(!mic.enabled, 'Could not mute while waiting for camera permission');
     get('display-text').value = 'Text wins';
     get('message-form').requestSubmit();
     grant(new MediaStream([late]));
     await waitFor(() => late.readyState === 'ended', 'Late permission replaced the message');
+    // A repeat that began inside the editor must never become a steering command.
+    const send = WebSocket.prototype.send;
+    let steered = false;
+    const arrow = { bubbles: true, code: 'ArrowLeft', key: 'ArrowLeft' };
+    try {
+      WebSocket.prototype.send = function (data) {
+        const message = JSON.parse(data);
+        if (message.type === 'drive' && message.turn) steered = true;
+        else send.call(this, data);
+      };
+      get('display-text').focus();
+      get('display-text').dispatchEvent(new KeyboardEvent('keydown', arrow));
+      get('message-form').requestSubmit();
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { ...arrow, repeat: true }));
+      await new Promise((resolve) => setTimeout(resolve, 160));
+      check(!steered, 'An editing key repeat started steering');
+    } finally {
+      document.activeElement.dispatchEvent(new KeyboardEvent('keyup', arrow));
+      WebSocket.prototype.send = send;
+    }
+
     const stick = get('joystick');
     const rect = stick.getBoundingClientRect();
     get('display-text').focus();
@@ -59,9 +85,22 @@
     stick.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }));
     await waitFor(() => !get('estop-banner').hidden, 'Space did not stop after using the joystick');
 
+    mic.stop();
+    media.getUserMedia = async () => new MediaStream([secondCamera]);
+    get('share-camera').click();
+    await waitFor(() => local()?.getVideoTracks()[0] === secondCamera, 'Second opt-in failed');
+    media.getUserMedia = () => new Promise((resolve) => { grant = resolve; });
+    get('btn-mic').click();
+    await Promise.resolve();
+    get('share-camera').click();
+    check(secondCamera.readyState === 'ended', 'Could not stop camera during microphone prompt');
+    grant(new MediaStream([secondMic]));
+    await waitFor(() => local()?.getAudioTracks()[0] === secondMic, 'Lost new microphone');
+    check(!local().getVideoTracks().length, 'Microphone grant restarted the camera');
+
     media.getUserMedia = async () => new MediaStream([shared]);
     get('share-camera').click();
-    await waitFor(() => local()?.getVideoTracks()[0] === shared, 'Second opt-in failed');
+    await waitFor(() => local()?.getVideoTracks()[0] === shared, 'Camera did not start before release');
     get('btn-control').click();
     await waitFor(() => shared.readyState === 'ended', 'Release left the driver camera on');
     check(get('message-form').hidden && get('display-text').value === '', 'Viewer kept the draft');
@@ -69,7 +108,7 @@
   } finally {
     media.getUserMedia = original;
     clearInterval(draw);
-    for (const track of [mic, camera, late, shared]) track.stop();
+    for (const track of [mic, camera, late, shared, secondMic, secondCamera]) track.stop();
     await audio.close();
   }
 })();

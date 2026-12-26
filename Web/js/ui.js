@@ -244,7 +244,8 @@ export function createUI(els) {
     els.btnCam.setAttribute('aria-pressed', String(camOn));
     els.btnCam.setAttribute('aria-label', camOn ? 'Turn camera off' : 'Turn camera on');
     els.btnCam.hidden = !canCapture || s.congressMode;
-    els.btnCam.disabled = els.btnMic.disabled = els.shareCamera.disabled = s.acquiring;
+    els.btnMic.disabled = s.acquiring && audio?.readyState !== 'live';
+    els.btnCam.disabled = els.shareCamera.disabled = s.acquiring && video?.readyState !== 'live';
     els.shareCamera.hidden = !canCapture;
     els.shareCamera.textContent = camOn ? 'Return to text' : 'Use my camera';
     setIcon(els.btnCam, camOn ? 'i-cam' : 'i-cam-off');
@@ -276,6 +277,9 @@ export function createUI(els) {
       detail = 'Reconnecting when it\'s open again…';
     } else if (s.conn === 'joined' || s.conn === 'waiting' || s.conn === 'closed') {
       switch (s.media) {
+        case 'idle':
+          if (s.acquiring) title = 'Waiting for media permission…';
+          break;
         case 'negotiating':
         case 'connecting':
           title = 'Connecting video…';
@@ -312,7 +316,8 @@ export function createUI(els) {
     els.messageForm.hidden = s.role !== 'driver';
     if (congress) {
       const problem = ['failed', 'unavailable', 'full', 'reconnecting'].includes(s.media);
-      els.congressStatus.textContent = problem ? 'Media unavailable. Controls still work.'
+      els.congressStatus.textContent = s.acquiring && s.media === 'idle' ? 'Waiting for microphone permission…'
+        : problem ? 'Media unavailable. Controls still work.'
         : s.role !== 'driver' ? 'Take control to post a message.'
         : s.localStream?.getVideoTracks().length ? 'Sharing your camera' : 'Drive without video';
     }
@@ -396,7 +401,7 @@ export function createUI(els) {
   function renderOverlay(s) {
     els.overlay.hidden = !s.showConnect;
     if (!s.showConnect) return;
-    els.inSendCam.closest('label').hidden = s.congressMode;
+    els.inSendCam.closest('label').hidden = s.congressMode !== false;
     $('connect-title').textContent = s.congressMode ? '40C3 · double robot' : 'double robot';
     $('connect-sub').textContent = s.congressMode
       ? 'The iPad camera is off. You can drive, post a message or share your camera after joining.'

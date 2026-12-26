@@ -238,7 +238,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     const dir = KEYMAP[e.code];
     if (dir) {
       e.preventDefault();
-      if (!keys[dir]) { keys[dir] = true; inputChanged(); }
+      // The first keydown may have been in the message field before focus changed.
+      if (!e.repeat && !keys[dir]) { keys[dir] = true; inputChanged(); }
       return;
     }
     if (e.repeat) return;
