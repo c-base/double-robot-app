@@ -136,7 +136,7 @@ public actor SessionHub {
         for connection in gone.values {
             connection.transport.close(code: HubCloseCode.serverStopping, reason: "server stopping")
         }
-        roster = SessionRoster(reclaimGrace: timings.reclaimGrace)
+        roster.clearMembers()
         lastBroadcast = nil
         emitClients()
         eventSink.yield(.driverChanged(driver: nil, reason: .left))

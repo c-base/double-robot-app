@@ -230,13 +230,12 @@ function handleMessage(m) {
         stopCamera();
         els.inSendCam.checked = false;
       }
-      stall.reset();
+      if (congressMode || state.congressMode) stall.reset();
       const wasJoined = state.joinedOnce;
       const wasDriver = state.role === 'driver';
       update({
         conn: 'joined',
         congressMode,
-        insecureReason: null,
         retryInMs: 0,
         failedAttempts: 0,
         serverStopped: false,
@@ -393,9 +392,12 @@ function describeMediaError(err) {
 }
 
 // Only welcome authorizes the initial camera request. The mode on the join page can be stale.
+let requestMediaOnJoin = false;
 async function startMedia() {
   const { clientId, congressMode } = state;
-  if (!state.localStream && canCaptureMedia()) {
+  const request = requestMediaOnJoin;
+  requestMediaOnJoin = false;
+  if (request && !state.localStream && canCaptureMedia()) {
     const video = !congressMode && els.inSendCam.checked;
     const audio = els.inSendMic.checked;
     update({ acquiring: true });
@@ -410,7 +412,11 @@ async function startMedia() {
       video && !stream?.getVideoTracks().length && 'camera',
       audio && !stream?.getAudioTracks().length && 'microphone',
     ].filter(Boolean);
-    if (missing.length) ui.toast(`No ${missing.join(' or ')} (${describeMediaError(error)}).`, 'warn', 5000);
+    if (!stream && error) {
+      update({ insecureReason: `Media unavailable (${describeMediaError(error)}). You joined receive-only.` });
+    } else if (missing.length) {
+      ui.toast(`No ${missing.join(' or ')} (${describeMediaError(error)}).`, 'warn', 5000);
+    }
   }
   if (!canCaptureMedia() && !congressMode) {
     update({ insecureReason: 'Your camera and microphone are unavailable.' });
@@ -434,7 +440,6 @@ function stopCamera() {
 async function toggleLocal(kind) {
   if (state.acquiring || state.conn !== 'joined') return;
   const clientId = state.clientId;
-  const request = cameraRequest;
   if (kind === 'video' && state.congressMode) {
     if (state.role !== 'driver') return;
     if (stopCamera()) {
@@ -451,6 +456,7 @@ async function toggleLocal(kind) {
   }
   if (!canCaptureMedia()) return;
   update({ acquiring: true });
+  const request = cameraRequest;
   const { stream: got, error } = await acquireLocalMedia({ video: kind === 'video', audio: kind === 'audio' });
   if (clientId !== state.clientId || state.conn !== 'joined') {
     got?.getTracks().forEach((t) => t.stop());
@@ -489,7 +495,8 @@ async function onConnect(e) {
   const code = els.inCode.value.trim();
   store.set('localStorage', 'double.name', name);
   store.set('localStorage', 'double.code', code);
-  update({ name, code, connectBusy: true, connectError: null });
+  requestMediaOnJoin = true;
+  update({ name, code, connectBusy: true, connectError: null, insecureReason: null });
 
   // Inside the click: lets the remote <video> play with sound later (autoplay policies).
   els.remoteVideo.muted = false;

@@ -73,7 +73,7 @@ either mode). Settings take effect immediately:
 
 Hold the top right corner for two seconds and turn on **CCC Congress mode** under Display.
 The iPad remembers the setting. Changing modes stops the robot and reconnects browsers.
-Open **Preview the iPad camera** in normal mode to check rotation without a connected browser.
+In normal mode, opening settings starts the camera preview. In Congress mode it stays off.
 
 In Congress mode the iPad camera stays off. Audio still works. The driver can type up to
 100 characters in **Message on the iPad** and choose **Show on iPad** or **Clear**.

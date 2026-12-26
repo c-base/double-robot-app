@@ -163,6 +163,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     btn.addEventListener('pointerdown', (e) => {
       if (btn.disabled || e.button > 0) return;
       e.preventDefault();
+      btn.focus({ preventScroll: true });
       try { btn.setPointerCapture(e.pointerId); } catch { /* ignore */ }
       startPole(dir, `ptr${e.pointerId}`);
     });
@@ -329,6 +330,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     if (joy.pointerId !== null || els.joystick.classList.contains('disabled') || e.button > 0) return;
     e.preventDefault();
     focused = true;
+    // Leave the message field so Space stops motion while the stick is held.
+    els.joystick.focus({ preventScroll: true });
     joy.pointerId = e.pointerId;
     try { els.joystick.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     els.joystick.classList.add('active');

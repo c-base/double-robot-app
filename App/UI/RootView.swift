@@ -25,8 +25,9 @@ struct RootView: View {
             actual: model.interfaceOrientation.orientation
         )
         .background(InterfaceOrientationProbe(observer: model.interfaceOrientation))
-        .onChange(of: settingsOpen) { _, _ in model.media.previewRequested = false }
-        .onChange(of: settings.congressMode) { _, _ in model.media.previewRequested = false }
+        .onChange(of: settingsOpen && !settings.congressMode) { _, preview in
+            model.media.previewRequested = preview
+        }
         .onChange(of: hudKey, initial: true) { showHUD() }
         .onAppear {
             #if DEBUG

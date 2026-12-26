@@ -66,23 +66,20 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                Toggle("Preview the iPad camera", isOn: Bindable(model.media).previewRequested)
-                if model.media.previewRequested {
-                    HStack(alignment: .top, spacing: 16) {
-                        RTCVideoView(track: model.media.localVideo, fill: false)
-                            .frame(width: 180, height: 240)
-                            .clipped()
-                            .border(ConsoleTheme.silver)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("What browsers see").font(.headline.monospaced()).foregroundStyle(ConsoleTheme.silver)
-                            Text("""
-                                Not mirrored. If the room isn't upright here (with the iPad in its normal \
-                                place), change the trim. Source: \(model.media.capturerName), \
-                                rotation tag \(model.media.rotation.degrees)°.
-                                """)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
+                HStack(alignment: .top, spacing: 16) {
+                    RTCVideoView(track: model.media.localVideo, fill: false)
+                        .frame(width: 180, height: 240)
+                        .clipped()
+                        .border(ConsoleTheme.silver)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("What browsers see").font(.headline.monospaced()).foregroundStyle(ConsoleTheme.silver)
+                        Text("""
+                            Not mirrored. If the room isn't upright here (with the iPad in its normal \
+                            place), change the trim. Source: \(model.media.capturerName), \
+                            rotation tag \(model.media.rotation.degrees)°.
+                            """)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 Toggle("Show self-preview", isOn: $settings.showSelfPreview)

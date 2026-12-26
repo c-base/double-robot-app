@@ -72,7 +72,8 @@ import Testing
             try await eventually { transport.closeCode == HubCloseCode.badCode }
         }
         try await eventually("lockout logged") { logged.withLock { $0 } }
-        // The right code is refused now too.
+        // Switching modes must not let clients bypass the lockout.
+        await hub.updateConfig(HubConfig(requireCode: true, accessCode: "4321", congressMode: true))
         let late = FakeTransport(remoteAddress: "10.0.10.1")
         Task { await hub.serve(late, secure: true) }
         late.receive(joinJSON(key: "late", code: "4321"))

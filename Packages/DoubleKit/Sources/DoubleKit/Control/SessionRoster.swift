@@ -141,6 +141,13 @@ public struct SessionRoster: Sendable {
         members.append(Member(id: id, clientKey: "local:\(id.rawValue)", name: name, isLocal: true, joinedAt: now))
     }
 
+    /// Keep code failures and lockouts when a mode change closes the sessions.
+    mutating func clearMembers() {
+        members.removeAll()
+        driverID = nil
+        reclaimTicket = nil
+    }
+
     /// Removes a member. Returns the driver change if it was the driver.
     @discardableResult
     public mutating func leave(_ id: ClientID, now: Instant) -> DriverChange? {
