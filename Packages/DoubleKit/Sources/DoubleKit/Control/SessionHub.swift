@@ -138,6 +138,7 @@ public actor SessionHub {
             connection.transport.close(code: HubCloseCode.serverStopping, reason: "server stopping")
         }
         roster.clearMembers()
+        driverGeneration += 1
         lastBroadcast = nil
         emitClients()
         eventSink.yield(.driverChanged(driver: nil, reason: .left))
@@ -508,6 +509,7 @@ public actor SessionHub {
     /// drive gate and the media presenter at the new driver.
     private func applyDriverChange(_ change: SessionRoster.DriverChange, skipping: ClientID? = nil) async {
         driverGeneration += 1
+        let generation = driverGeneration
         if let previous = change.previous { connections[previous]?.displayText = "" }
         let driver = change.current
         let driverName = driver.flatMap { roster.member($0)?.name }
@@ -519,17 +521,20 @@ public actor SessionHub {
         eventSink.yield(.driverChanged(driver: driver.flatMap { hubClient($0) }, reason: change.reason))
         emitClients()
         broadcastStatus(force: false)
-        await syncDriver()
+        await syncDriveLoop()
+        // A later handoff may have finished while the robot was stopping. Only the latest
+        // change can revoke the previous camera and select the new presenter.
+        guard generation == driverGeneration else { return }
+        await media?.driverDidChange(driver)
     }
 
-    /// Brings the drive loop and media engine in line with the roster. Concurrent driver changes
-    /// can reach the drive loop out of order, so repeat until the roster didn't move meanwhile.
-    private func syncDriver() async {
+    /// Concurrent driver changes can reach the drive loop out of order. Repeat until it
+    /// matches the roster, without replaying media callbacks.
+    private func syncDriveLoop() async {
         while true {
             let driver = roster.driverID
             let mediaState = driver.flatMap { connections[$0]?.mediaState }
             await driveLoop.setDriver(driver, mediaState: mediaState, videoExempt: driver == ClientID.localPad)
-            await media?.driverDidChange(driver)
             guard roster.driverID == driver else { continue }
             if let driver, let latest = connections[driver]?.mediaState, latest != mediaState {
                 await driveLoop.updateMedia(latest, for: driver)

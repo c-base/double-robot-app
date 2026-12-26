@@ -73,13 +73,14 @@
     await waitFor(() => late.readyState === 'ended', 'Late permission replaced the message');
     // Keep typing after Enter, then leave the editor while holding an arrow key.
     const send = WebSocket.prototype.send;
-    let steered = false;
+    const drives = [];
+    const steered = () => drives.some((d) => d.turn || d.throttle);
     const arrow = { bubbles: true, code: 'ArrowLeft', key: 'ArrowLeft' };
     try {
       WebSocket.prototype.send = function (data) {
         const message = JSON.parse(data);
-        if (message.type === 'drive' && (message.turn || message.throttle)) steered = true;
-        else send.call(this, data);
+        if (message.type !== 'drive') return send.call(this, data);
+        drives.push(message);
       };
       get('display-text').focus();
       const letter = { bubbles: true, code: 'KeyW', key: 'w' };
@@ -93,7 +94,7 @@
         document.activeElement.dispatchEvent(new KeyboardEvent('keydown', letter));
         await new Promise((resolve) => setTimeout(resolve, 160));
         document.activeElement.dispatchEvent(new KeyboardEvent('keyup', letter));
-        check(!steered && document.activeElement === get('display-text'),
+        check(!steered() && document.activeElement === get('display-text'),
           `${button?.textContent ?? 'Enter'} exposed drive keys`);
       }
       get('display-text').dispatchEvent(new KeyboardEvent('keydown', arrow));
@@ -101,8 +102,16 @@
       check(document.activeElement !== get('display-text'), 'Escape did not leave the editor');
       document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { ...arrow, repeat: true }));
       await new Promise((resolve) => setTimeout(resolve, 160));
-      check(!steered, 'An editing key repeat started steering');
+      check(!steered(), 'An editing key repeat started steering');
       window.dispatchEvent(new KeyboardEvent('keyup', arrow));
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', letter));
+      try {
+        await waitFor(() => drives.some((d) => d.throttle > 0), 'Could not drive without cameras');
+      } finally {
+        document.activeElement.dispatchEvent(new KeyboardEvent('keyup', letter));
+      }
+      check(drives.at(-1).throttle === 0 && drives.at(-1).turn === 0, 'Release did not stop driving');
+      drives.length = 0;
       get('display-text').focus();
       window.__double.sig.stop();
       await waitFor(() => get('btn-estop').disabled, 'Did not disconnect');
@@ -113,7 +122,7 @@
       document.activeElement.dispatchEvent(new KeyboardEvent('keydown', letter));
       await new Promise((resolve) => setTimeout(resolve, 160));
       document.activeElement.dispatchEvent(new KeyboardEvent('keyup', letter));
-      check(!steered, 'Interrupted editing started motion after reconnect');
+      check(!steered(), 'Interrupted editing started motion after reconnect');
     } finally {
       document.activeElement.dispatchEvent(new KeyboardEvent('keyup', arrow));
       WebSocket.prototype.send = send;

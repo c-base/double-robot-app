@@ -444,6 +444,31 @@ import Testing
         await hub.stop()
     }
 
+    @Test func lateHandoffStopCannotRevokeNewDriverVideo() async throws {
+        let media = FakeMedia()
+        let hub = await makeHub(media: media, config: HubConfig(requireCode: false, congressMode: true))
+        let (a, aReader, _) = try await joined(hub, key: "a")
+        let (b, bReader, _) = try await joined(hub, key: "b")
+        try await eventually { !media.calls.drivers.isEmpty }
+
+        let stops = await robot.stopCount
+        let gate = await robot.pauseNextStop()
+        defer { gate.finish() }
+        b.receive(#"{"type":"takeControl"}"#)
+        try await eventually { await robot.stopCount > stops }
+        a.receive(#"{"type":"takeControl"}"#)
+        a.receive(#"{"type":"offer","sdp":"fresh","shareCamera":true}"#)
+        _ = try await aReader.next("answer")
+        #expect(media.calls.cameraOffers == ["fresh"])
+        let current = await hub.driverID
+        #expect(media.calls.drivers == [current, current])
+        gate.finish()
+        b.receive(#"{"type":"ping","t":1}"#)
+        _ = try await bReader.next("pong")
+        #expect(media.calls.drivers == [current, current])
+        await hub.stop()
+    }
+
     @Test func congressVideoRequiresOptInDuringTheSameTurnAsDriver() async throws {
         let media = FakeMedia()
         let hub = await makeHub(media: media, config: HubConfig(requireCode: false, congressMode: true))

@@ -18,7 +18,7 @@ actor FakeRobot: RobotController {
     }
 
     func start() {}
-    func shutdown() { stop() }
+    func shutdown() async { await stop() }
 
     func drive(throttle: Double, turn: Double) {
         lastDrive = (throttle, turn)
@@ -29,9 +29,21 @@ actor FakeRobot: RobotController {
     func deployKickstand() { kickstandCalls.append(.deploy) }
     func retractKickstand() { kickstandCalls.append(.retract) }
 
-    func stop() {
+    private var stopGate: AsyncStream<Void>?
+
+    func pauseNextStop() -> AsyncStream<Void>.Continuation {
+        let (stream, gate) = AsyncStream.makeStream(of: Void.self)
+        stopGate = stream
+        return gate
+    }
+
+    func stop() async {
         stopCount += 1
         lastDrive = (0, 0)
+        if let gate = stopGate {
+            stopGate = nil
+            for await _ in gate {}
+        }
     }
 
     func requestStatus() { setStatus(status) }

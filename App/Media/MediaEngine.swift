@@ -168,7 +168,9 @@ final class MediaEngine: MediaSignaling {
     }
 
     func driverDidChange(_ driver: ClientID?) async {
-        if congressMode, let previous = self.driver, previous != driver {
+        // A rapid handoff can return control to the same client before the hub notifies us.
+        // Its previous video still belongs to the old turn.
+        if congressMode, let previous = self.driver {
             peers[previous]?.revokeVideo()
         }
         self.driver = driver
