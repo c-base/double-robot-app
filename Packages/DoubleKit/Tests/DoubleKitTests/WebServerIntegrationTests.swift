@@ -31,6 +31,17 @@ import Testing
         return (server, http, https)
     }
 
+    @Test func congressModeAvailableBeforeJoin() async throws {
+        let (server, port, _) = try await startServer()
+        defer { Task { await server.stop() } }
+        let url = URL(string: "http://127.0.0.1:\(port)/mode")!
+        let (normal, _) = try await URLSession.shared.data(from: url)
+        #expect(String(decoding: normal, as: UTF8.self) == "normal")
+        await server.hub.updateConfig(HubConfig(congressMode: true))
+        let (congress, _) = try await URLSession.shared.data(from: url)
+        #expect(String(decoding: congress, as: UTF8.self) == "congress")
+    }
+
     @Test func servesStaticFilesHealthAndCert() async throws {
         let (server, port, _) = try await startServer()
         defer { Task { await server.stop() } }

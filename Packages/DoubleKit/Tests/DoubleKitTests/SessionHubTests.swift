@@ -443,6 +443,62 @@ import Testing
         await hub.stop()
     }
 
+    @Test func congressMessageBelongsToCurrentDriver() async throws {
+        let hub = await makeHub(config: HubConfig(requireCode: false, congressMode: true))
+        let (driver, _, _) = try await joined(hub, key: "d")
+        let (viewer, reader, _) = try await joined(hub, key: "v")
+        driver.receive(#"{"type":"displayText","text":" Hi 40C3! "}"#)
+        try await eventually { await hub.clients().first?.displayText == "Hi 40C3!" }
+        viewer.receive(#"{"type":"displayText","text":"ignore me"}"#)
+        #expect(try await reader.next("error")["code"] as? String == "not_driver")
+        #expect(await hub.clients().first?.displayText == "Hi 40C3!")
+        viewer.receive(#"{"type":"takeControl"}"#)
+        _ = try await reader.next("role")
+        #expect(await hub.clients().allSatisfy { $0.displayText.isEmpty })
+        viewer.receive(#"{"type":"displayText","text":"hello"}"#)
+        try await eventually { await hub.clients().last?.displayText == "hello" }
+        viewer.receive(#"{"type":"displayText","text":""}"#)
+        try await eventually { await hub.clients().last?.displayText == "" }
+        await hub.stop()
+    }
+
+    @Test func congressModeChangeEndsTheSessionAndRestoresVideoRequirement() async throws {
+        let hub = await makeHub(media: FakeMedia(), config: HubConfig(requireCode: false, congressMode: true))
+        let (driver, _, _) = try await joined(hub, key: "d")
+        driver.receive(#"{"type":"displayText","text":"Hello"}"#)
+        try await eventually { await hub.clients().first?.displayText == "Hello" }
+        driver.receive(driveJSON(1, 0))
+        try await eventually { await robot.lastDrive.throttle > 0 }
+        await hub.updateConfig(HubConfig(requireCode: false))
+        #expect(await robot.lastDrive.throttle == 0)
+        #expect(await hub.clients().isEmpty)
+        #expect(driver.closeCode == HubCloseCode.serverStopping)
+        let (next, reader, _) = try await joined(hub, key: "d")
+        next.receive(#"{"type":"displayText","text":"Hello"}"#)
+        #expect(try await reader.next("error")["code"] as? String == "bad_message")
+        next.receive(driveJSON(1, 0))
+        for await event in hub.events {
+            if case .driveInput(let input) = event, input.from == (await hub.driverID) {
+                #expect(input.result == .videoRequired)
+                break
+            }
+        }
+        await hub.stop()
+    }
+
+    @Test func congressAllowsMotionWithoutMedia() async throws {
+        let hub = await makeHub(media: FakeMedia(), config: HubConfig(requireCode: false, congressMode: true))
+        let (driver, _, welcome) = try await joined(hub, key: "d")
+        let status = try #require(welcome["status"] as? JSONObject)
+        let session = try #require(status["session"] as? JSONObject)
+        #expect(session["congressMode"] as? Bool == true)
+        driver.receive(driveJSON(1, 0))
+        try await eventually { await robot.lastDrive.throttle == 0.6 }
+        driver.receive(#"{"type":"pole","action":"up"}"#)
+        try await eventually { await robot.poleActions.contains(.up) }
+        await hub.stop()
+    }
+
     @Test func requireVideoForDriving() async throws {
         let media = FakeMedia()
         let hub = await makeHub(media: media, config: HubConfig(requireCode: false, requireVideoForDriving: true))

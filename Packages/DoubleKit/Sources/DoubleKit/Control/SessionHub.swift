@@ -20,6 +20,7 @@ public actor SessionHub {
         let transport: any ClientTransport
         let secure: Bool
         var joined = false
+        var displayText = ""
         var name: String?
         var lastSeen: ContinuousClock.Instant
         /// An offer was accepted (or is being handled) and the client hasn't left.
@@ -46,6 +47,7 @@ public actor SessionHub {
     private var mediaConsumer: Task<Void, Never>?
     private var clientCounter = 0
     private var lockoutLogged = false
+    private var changingMode = false
 
     /// Events for the app UI. One consumer; the oldest events are dropped if it falls behind.
     public nonisolated let events: AsyncStream<HubEvent>
@@ -124,6 +126,11 @@ public actor SessionHub {
         isRunning = false
         for task in backgroundTasks { task.cancel() }
         backgroundTasks = []
+        await closeSessions()
+        await driveLoop.stop()
+    }
+
+    private func closeSessions() async {
         let gone = connections
         connections = [:]
         for connection in gone.values {
@@ -134,7 +141,6 @@ public actor SessionHub {
         emitClients()
         eventSink.yield(.driverChanged(driver: nil, reason: .left))
         await driveLoop.setDriver(nil)
-        await driveLoop.stop()
         if let media {
             for (id, connection) in gone where connection.hasMedia { await media.clientDidLeave(id) }
             await media.driverDidChange(nil)
@@ -144,7 +150,14 @@ public actor SessionHub {
     // MARK: Settings and snapshots
 
     public func updateConfig(_ config: HubConfig) async {
+        let modeChanged = self.config.congressMode != config.congressMode
         self.config = config
+        // New sessions negotiate media under the new mode and start with a blank display.
+        defer { if modeChanged { changingMode = false } }
+        if modeChanged {
+            changingMode = true
+            await closeSessions()
+        }
         await driveLoop.setLimits(Self.driveLimits(config: config, timings: timings, hasMedia: media != nil))
     }
 
@@ -163,7 +176,8 @@ public actor SessionHub {
             session: SessionSummary(
                 driverId: roster.driverID,
                 clients: roster.remoteCount,
-                mediaPeers: connections.values.count { $0.countsAsMediaPeer }
+                mediaPeers: connections.values.count { $0.countsAsMediaPeer },
+                congressMode: config.congressMode
             ),
             ts: (Date().timeIntervalSince1970 * 1000).rounded()
         )
@@ -253,7 +267,7 @@ public actor SessionHub {
     }
 
     private func register(_ transport: any ClientTransport, secure: Bool) -> ClientID? {
-        guard isRunning else { return nil }
+        guard isRunning, !changingMode else { return nil }
         clientCounter += 1
         let suffix = String(UInt16.random(in: .min ... .max), radix: 16)
         let id = ClientID("c\(clientCounter)-\(suffix)")
@@ -302,6 +316,14 @@ public actor SessionHub {
         case .kickstand(let action):
             guard checkDriver(id), checkRobot(id) else { return nil }
             await kickstand(action)
+        case .displayText(let text):
+            guard config.congressMode else {
+                send(.error(code: .badMessage, message: "Congress mode is off"), to: id)
+                return nil
+            }
+            guard checkDriver(id) else { return nil }
+            connections[id]?.displayText = text
+            emitClients()
         case .stop:
             await emergencyStop(by: id)
         case .takeControl:
@@ -470,6 +492,7 @@ public actor SessionHub {
     /// Tells everyone (except `skipping`, who got a `welcome`), then stops the robot and points the
     /// drive gate and the media presenter at the new driver.
     private func applyDriverChange(_ change: SessionRoster.DriverChange, skipping: ClientID? = nil) async {
+        if let previous = change.previous { connections[previous]?.displayText = "" }
         let driver = change.current
         let driverName = driver.flatMap { roster.member($0)?.name }
         for (id, connection) in connections where connection.joined && id != skipping {
@@ -598,7 +621,8 @@ public actor SessionHub {
             secure: connection?.secure ?? member.isLocal,
             isLocal: member.isLocal,
             remoteAddress: connection?.transport.remoteAddress,
-            mediaState: connection?.mediaState
+            mediaState: connection?.mediaState,
+            displayText: connection?.displayText ?? ""
         )
     }
 
@@ -613,7 +637,7 @@ public actor SessionHub {
             acceleration: timings.acceleration,
             driveTimeout: timings.driveTimeout,
             poleTimeout: timings.poleTimeout,
-            requireVideo: config.requireVideoForDriving && hasMedia
+            requireVideo: config.requireVideoForDriving && hasMedia && !config.congressMode
         )
     }
 }

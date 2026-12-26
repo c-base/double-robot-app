@@ -10,9 +10,13 @@ struct IdleScreen: View {
         let settings = model.settings
         VStack(spacing: 24) {
             VStack(spacing: 6) {
-                Text("double robot")
-                    .foregroundStyle(ConsoleTheme.orange)
-                    .font(.system(size: 56, weight: .bold, design: .monospaced))
+                if settings.congressMode {
+                    CongressHeading()
+                } else {
+                    Text("double robot")
+                        .foregroundStyle(ConsoleTheme.orange)
+                        .font(.system(size: 56, weight: .bold, design: .monospaced))
+                }
                 Text("Open this address on the same network.")
                     .font(.title3)
                     .foregroundStyle(.white.opacity(0.78))
@@ -72,7 +76,7 @@ struct IdleScreen: View {
         .padding(.bottom, settings.showDebugPad ? 180 : 0)
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ConsoleTheme.background)
+        .background(settings.congressMode ? CongressTheme.dark : ConsoleTheme.background)
     }
 }
 

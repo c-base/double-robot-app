@@ -104,6 +104,7 @@ final class AppModel {
         let robot = RobotFactory.make(settings.robotSource)
         let kind = RobotFactory.resolve(settings.robotSource)
         let media = MediaEngine()
+        media.congressMode = settings.congressMode
         media.rotation.update(settings.rotationSettings)
         let server = DoubleServer(
             robot: robot,
@@ -270,9 +271,21 @@ final class AppModel {
         }
         let config = settings.hubConfig
         if config != appliedConfig {
+            let modeChanged = media.congressMode != config.congressMode
             appliedConfig = config
+            if modeChanged {
+                // Close video senders before the hub admits anyone under the new policy.
+                media.stop()
+                media.congressMode = config.congressMode
+            }
             let hub = server.hub
-            Task { await hub.updateConfig(config) }
+            enqueue { model in
+                guard model.server.hub === hub else { return }
+                await hub.updateConfig(config)
+                if modeChanged, model.isActive, model.settings.congressMode == config.congressMode {
+                    model.media.start()
+                }
+            }
         }
         if settings.robotHeadPower != appliedHeadPower {
             let on = settings.robotHeadPower

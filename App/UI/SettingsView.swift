@@ -53,31 +53,41 @@ struct SettingsView: View {
                 ForEach(DisplayOrientation.allCases) { Text($0.label).tag($0) }
             }
             .pickerStyle(.segmented)
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Camera rotation trim (clockwise)")
-                Picker("Camera rotation trim", selection: $settings.cameraRotationTrim) {
-                    ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) }
+            Toggle("CCC Congress mode", isOn: $settings.congressMode)
+            if settings.congressMode {
+                Text("40C3 · iPad camera off. The driver can show a message or share their camera. Driving works without video. Changing modes stops the robot and reconnects browsers.")
+                    .font(.custom("Hack-Regular", size: 15))
+                    .foregroundStyle(CongressTheme.green)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Camera rotation trim (clockwise)")
+                    Picker("Camera rotation trim", selection: $settings.cameraRotationTrim) {
+                        ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
                 }
-                .pickerStyle(.segmented)
-            }
-            HStack(alignment: .top, spacing: 16) {
-                RTCVideoView(track: model.media.localVideo, fill: false)
-                    .frame(width: 180, height: 240)
-                    .clipped()
-                    .border(ConsoleTheme.silver)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("What browsers see").font(.headline.monospaced()).foregroundStyle(ConsoleTheme.silver)
-                    Text("""
-                        Not mirrored. If the room isn't upright here (with the iPad in its normal \
-                        place), change the trim. Source: \(model.media.capturerName), \
-                        rotation tag \(model.media.rotation.degrees)°.
-                        """)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                Toggle("Preview the iPad camera", isOn: Bindable(model.media).previewRequested)
+                if model.media.previewRequested {
+                    HStack(alignment: .top, spacing: 16) {
+                        RTCVideoView(track: model.media.localVideo, fill: false)
+                            .frame(width: 180, height: 240)
+                            .clipped()
+                            .border(ConsoleTheme.silver)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("What browsers see").font(.headline.monospaced()).foregroundStyle(ConsoleTheme.silver)
+                            Text("""
+                                Not mirrored. If the room isn't upright here (with the iPad in its normal \
+                                place), change the trim. Source: \(model.media.capturerName), \
+                                rotation tag \(model.media.rotation.degrees)°.
+                                """)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
+                Toggle("Show self-preview", isOn: $settings.showSelfPreview)
+                Toggle("Mirror self-preview", isOn: $settings.mirrorSelfPreview)
             }
-            Toggle("Show self-preview", isOn: $settings.showSelfPreview)
-            Toggle("Mirror self-preview", isOn: $settings.mirrorSelfPreview)
             Toggle("Remote video fills the screen (double-tap video to toggle)", isOn: $settings.videoFill)
         } header: {
             Text("Display")
@@ -91,7 +101,9 @@ struct SettingsView: View {
             LabeledSlider(title: "Max speed", value: $settings.maxSpeed)
             LabeledSlider(title: "Max turn", value: $settings.maxTurn)
             Toggle("Allow takeover", isOn: $settings.allowTakeover)
-            Toggle("Require video for driving", isOn: $settings.requireVideoForDriving)
+            if !settings.congressMode {
+                Toggle("Require video for driving", isOn: $settings.requireVideoForDriving)
+            }
             Toggle("Debug drive pad on this iPad", isOn: $settings.showDebugPad)
         }
     }

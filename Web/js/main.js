@@ -82,6 +82,8 @@ const state = {
   limits: null,
   rtt: null,
   // media
+  congressMode: false,
+  acquiring: false,
   media: 'idle',           // see RtcSession
   mediaDetail: '',
   hasRemoteVideo: false,
@@ -124,7 +126,7 @@ function update(patch) {
         connected: state.conn === 'joined',
         driver: state.role === 'driver',
         robot: state.status?.robot?.connected === true,
-        stalled: state.videoStalled,
+        stalled: !state.congressMode && state.videoStalled,
       });
     } catch (err) {
       console.error('[main] render failed', err);
@@ -189,7 +191,12 @@ const sig = new Signaling({
   onMessage: handleMessage,
   onState(s, info) {
     if (s === 'joined') return;            // handled by `welcome`
-    if (s === 'closed') rtc.close();
+    if (s === 'closed') {
+      rtc.close();
+      if (state.congressMode) stopCamera();
+      els.displayText.value = '';
+      update({ acquiring: false });
+    }
     const patch = { conn: s, retryInMs: info.retryInMs ?? 0, rtt: s === 'closed' ? null : state.rtt };
     if (s === 'waiting') patch.failedAttempts = state.failedAttempts + 1;
     // Sticky until the next welcome: later attempts fail without a close code while it's down.
@@ -218,10 +225,18 @@ const rtc = new RtcSession({
 function handleMessage(m) {
   switch (m.type) {
     case 'welcome': {
+      const congressMode = m.status?.session?.congressMode === true;
+      if (congressMode) {
+        stopCamera();
+        els.inSendCam.checked = false;
+      }
+      stall.reset();
       const wasJoined = state.joinedOnce;
       const wasDriver = state.role === 'driver';
       update({
         conn: 'joined',
+        congressMode,
+        insecureReason: null,
         retryInMs: 0,
         failedAttempts: 0,
         serverStopped: false,
@@ -243,8 +258,8 @@ function handleMessage(m) {
       } else if (wasDriver) {
         ui.toast('Reconnected as a viewer: control was not kept.', 'warn', 5000);
       }
-      rtc.resetSignaling(m.iceServers);
-      rtc.start(state.localStream).catch((err) => console.error('[main] rtc start failed', err));
+      rtc.resetSignaling(m.iceServers, congressMode);
+      startMedia().catch((err) => console.error('[main] rtc start failed', err));
       break;
     }
     case 'answer':
@@ -283,6 +298,10 @@ function handleRole(m) {
     driverName: m.driverName ?? null,
     wantControl: role === 'driver',
   });
+  if (state.congressMode && role !== 'driver') {
+    els.displayText.value = '';
+    if (stopCamera()) rtc.restart(state.localStream);
+  }
   if (role === 'driver' && prev !== 'driver') {
     ui.toast(m.reason === 'reclaimed' ? 'Control restored after reconnecting.' : 'You are driving now.', 'good');
   } else if (role === 'viewer' && prev === 'driver') {
@@ -373,8 +392,56 @@ function describeMediaError(err) {
   }
 }
 
+// Only welcome authorizes the initial camera request. The mode on the join page can be stale.
+async function startMedia() {
+  const { clientId, congressMode } = state;
+  if (!state.localStream && canCaptureMedia()) {
+    const video = !congressMode && els.inSendCam.checked;
+    const audio = els.inSendMic.checked;
+    update({ acquiring: true });
+    const { stream, error } = await acquireLocalMedia({ video, audio });
+    if (state.clientId !== clientId || state.conn !== 'joined') {
+      stream?.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    update({ acquiring: false });
+    if (stream) setLocalStream(stream);
+    const missing = [
+      video && !stream?.getVideoTracks().length && 'camera',
+      audio && !stream?.getAudioTracks().length && 'microphone',
+    ].filter(Boolean);
+    if (missing.length) ui.toast(`No ${missing.join(' or ')} (${describeMediaError(error)}).`, 'warn', 5000);
+  }
+  if (!canCaptureMedia() && !congressMode) {
+    update({ insecureReason: 'Your camera and microphone are unavailable.' });
+  }
+  await rtc.start(state.localStream);
+}
+
+// Discard a pending permission result if the driver returned to text or lost control.
+let cameraRequest = 0;
+function stopCamera() {
+  cameraRequest++;
+  const stream = state.localStream;
+  const video = stream?.getVideoTracks()[0];
+  if (!video) return false;
+  video.stop();
+  setLocalStream(new MediaStream(stream.getAudioTracks()));
+  return true;
+}
+
 /** Toggles a local track; if we don't have one yet, asks for it and renegotiates. */
 async function toggleLocal(kind) {
+  if (state.acquiring || state.conn !== 'joined') return;
+  const clientId = state.clientId;
+  const request = cameraRequest;
+  if (kind === 'video' && state.congressMode) {
+    if (state.role !== 'driver') return;
+    if (stopCamera()) {
+      rtc.restart(state.localStream);
+      return;
+    }
+  }
   const stream = state.localStream;
   const track = kind === 'audio' ? stream?.getAudioTracks()[0] : stream?.getVideoTracks()[0];
   if (track && track.readyState === 'live') {
@@ -383,13 +450,29 @@ async function toggleLocal(kind) {
     return;
   }
   if (!canCaptureMedia()) return;
+  update({ acquiring: true });
   const { stream: got, error } = await acquireLocalMedia({ video: kind === 'video', audio: kind === 'audio' });
+  if (clientId !== state.clientId || state.conn !== 'joined') {
+    got?.getTracks().forEach((t) => t.stop());
+    return;
+  }
+  update({ acquiring: false });
+  if (state.congressMode && kind === 'video' && (state.role !== 'driver' || request !== cameraRequest)) {
+    got?.getTracks().forEach((t) => t.stop());
+    return;
+  }
   if (!got) {
     ui.toast(`${kind === 'video' ? 'Camera' : 'Microphone'}: ${describeMediaError(error)}.`, 'error');
     return;
   }
+  if (state.congressMode && kind === 'video') {
+    const video = got.getVideoTracks()[0];
+    video.addEventListener('ended', () => {
+      if (state.localStream?.getVideoTracks()[0] === video && stopCamera()) rtc.restart(state.localStream);
+    });
+  }
   const merged = new MediaStream([
-    ...(stream?.getTracks().filter((t) => t.kind !== kind && t.readyState === 'live') ?? []),
+    ...(state.localStream?.getTracks().filter((t) => t.kind !== kind && t.readyState === 'live') ?? []),
     ...got.getTracks(),
   ]);
   setLocalStream(merged);
@@ -411,28 +494,6 @@ async function onConnect(e) {
   // Inside the click: lets the remote <video> play with sound later (autoplay policies).
   els.remoteVideo.muted = false;
   els.remoteVideo.play().catch(() => { /* nothing to play yet */ });
-
-  if (!state.localStream) {
-    const wantVideo = els.inSendCam.checked;
-    const wantAudio = els.inSendMic.checked;
-    let insecureReason = null;
-    if (!canCaptureMedia()) {
-      insecureReason = 'Not secure: your camera/mic can\'t be sent.';
-    } else if (wantVideo || wantAudio) {
-      const { stream, error } = await acquireLocalMedia({ video: wantVideo, audio: wantAudio });
-      if (stream) {
-        setLocalStream(stream);
-        const missing = [
-          wantVideo && !stream.getVideoTracks().length && 'camera',
-          wantAudio && !stream.getAudioTracks().length && 'microphone',
-        ].filter(Boolean);
-        if (missing.length) ui.toast(`No ${missing.join(' or ')} (${describeMediaError(error)}).`, 'warn', 5000);
-      } else {
-        insecureReason = `Camera/mic unavailable (${describeMediaError(error)}): you joined receive-only.`;
-      }
-    }
-    update({ insecureReason });
-  }
 
   update({ showConnect: false, connectBusy: false, failedAttempts: 0, serverStopped: false });
   requestWakeLock();
@@ -471,6 +532,20 @@ function wire() {
       update({ connectBusy: false, connectError: 'Could not connect.' });
     });
   });
+
+  els.displayText.addEventListener('focus', () => controls.halt({ clearInputs: true }));
+  els.messageForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (state.congressMode && state.role === 'driver' && send({ type: 'displayText', text: els.displayText.value })) {
+      if (stopCamera()) rtc.restart(state.localStream);
+      els.displayText.blur();
+    }
+  });
+  els.clearText.addEventListener('click', () => {
+    els.displayText.value = '';
+    els.messageForm.requestSubmit();
+  });
+  els.shareCamera.addEventListener('click', () => toggleLocal('video').catch(console.error));
 
   els.btnReconnect.addEventListener('click', onReconnect);
 
@@ -546,6 +621,11 @@ window.addEventListener('unhandledrejection', (e) => {
 
 guardClientKey();
 wire();
+fetch('/mode').then((r) => r.text()).then((mode) => {
+  if (!state.showConnect || state.joinedOnce) return;
+  els.inSendCam.checked = mode === 'normal' && state.canCapture;
+  update({ congressMode: mode === 'congress' });
+}).catch(() => { /* Keep the camera unchecked until we know the mode. */ });
 update({});
 
 // For debugging from the console.

@@ -25,7 +25,8 @@ struct RootView: View {
             actual: model.interfaceOrientation.orientation
         )
         .background(InterfaceOrientationProbe(observer: model.interfaceOrientation))
-        .onChange(of: settingsOpen) { _, open in model.media.previewRequested = open }
+        .onChange(of: settingsOpen) { _, _ in model.media.previewRequested = false }
+        .onChange(of: settings.congressMode) { _, _ in model.media.previewRequested = false }
         .onChange(of: hudKey, initial: true) { showHUD() }
         .onAppear {
             #if DEBUG
@@ -37,7 +38,9 @@ struct RootView: View {
 
     @ViewBuilder
     private var stage: some View {
-        if let track = model.media.presenterVideo {
+        if model.settings.congressMode && !model.remoteClients.isEmpty && model.media.presenterVideo == nil {
+            CongressScreen(model: model)
+        } else if let track = model.media.presenterVideo {
             RTCVideoView(track: track, fill: model.settings.videoFill)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
@@ -74,7 +77,7 @@ struct RootView: View {
                         DebugDrivePad(model: model)
                     }
                     Spacer()
-                    if settings.showSelfPreview, model.media.isCapturing, !settingsOpen {
+                    if !settings.congressMode, settings.showSelfPreview, model.media.isCapturing, !settingsOpen {
                         RTCVideoView(track: model.media.localVideo, fill: true, mirrored: settings.mirrorSelfPreview)
                             .frame(width: 150, height: 200)
                             .clipped()

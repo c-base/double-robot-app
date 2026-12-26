@@ -39,6 +39,21 @@
   <div id="app">
     <main id="stage" aria-label="Robot camera">
       <video id="remote-video" playsinline autoplay aria-label="Robot camera"></video>
+      <section id="congress" hidden aria-label="40C3">
+        <div class="congress-head">
+          <img src="40c3.svg" width="92" alt="40C3">
+          <div>iPad camera off<br><span id="congress-status"></span></div>
+        </div>
+        <form id="message-form" autocomplete="off">
+          <label for="display-text">Message on the iPad</label>
+          <input id="display-text" maxlength="100" type="text" enterkeyhint="send">
+          <div class="message-buttons">
+            <button type="submit" class="pill-btn">Show on iPad</button>
+            <button type="button" class="pill-btn secondary" id="clear-text">Clear</button>
+            <button type="button" class="pill-btn secondary" id="share-camera">Use my camera</button>
+          </div>
+        </form>
+      </section>
       <div id="video-msg" class="center-msg" hidden>
         <p id="video-msg-title"></p>
         <p id="video-msg-detail" class="sub"></p>
@@ -123,7 +138,7 @@
         </label>
         <fieldset class="checks">
           <legend class="visually-hidden">Send to the robot</legend>
-          <label><input id="in-send-cam" type="checkbox" checked> Send my camera</label>
+          <label hidden><input id="in-send-cam" type="checkbox"> Send my camera</label>
           <label><input id="in-send-mic" type="checkbox" checked> Send my microphone</label>
         </fieldset>
         <button id="btn-connect" class="primary" type="submit">Connect</button>

@@ -41,7 +41,7 @@ final class PeerSession {
     /// Attaches the shared local tracks to the offered transceivers (making them send+receive)
     /// and remembers the remote tracks. With Unified Plan they exist right after
     /// `setRemoteDescription`, so nothing has to come through the delegate.
-    func attach(audio: RTCAudioTrack, video: RTCVideoTrack) {
+    func attach(audio: RTCAudioTrack, video: RTCVideoTrack?) {
         for transceiver in connection.transceivers {
             var error: NSError?
             switch transceiver.mediaType {
@@ -51,9 +51,11 @@ final class PeerSession {
                 transceiver.setDirection(.sendRecv, error: &error)
                 remoteAudio = transceiver.receiver.track as? RTCAudioTrack
             case .video:
-                transceiver.sender.track = video
-                transceiver.sender.streamIds = ["ipad"]
-                transceiver.setDirection(.sendRecv, error: &error)
+                if let video {
+                    transceiver.sender.track = video
+                    transceiver.sender.streamIds = ["ipad"]
+                }
+                transceiver.setDirection(video == nil ? .recvOnly : .sendRecv, error: &error)
                 remoteVideo = transceiver.receiver.track as? RTCVideoTrack
             default:
                 break

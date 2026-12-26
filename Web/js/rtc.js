@@ -66,6 +66,7 @@ export class RtcSession {
   #onMediaState;
   #canSignal;
   #iceServers = [];
+  #congressMode = false;
   #localStream = null;
   #pc = null;
   #gen = 0;
@@ -95,7 +96,8 @@ export class RtcSession {
   }
 
   /** Call on every `welcome`: new socket, new server-side state. */
-  resetSignaling(iceServers) {
+  resetSignaling(iceServers, congressMode) {
+    this.#congressMode = congressMode;
     this.#iceServers = Array.isArray(iceServers) ? iceServers : [];
     this.#outstandingOffers = 0;
     this.#offerFailures = 0;
@@ -127,11 +129,12 @@ export class RtcSession {
     this.#state('negotiating');
 
     const stream = this.#localStream;
-    // Video first: the iPad camera is the point of the page.
     for (const kind of ['video', 'audio']) {
       const track = stream?.getTracks().find((t) => t.kind === kind && t.readyState === 'live');
+      const sendOnly = this.#congressMode && kind === 'video';
+      if (sendOnly && !track) continue;
       const tr = track
-        ? pc.addTransceiver(track, { direction: 'sendrecv', streams: [stream] })
+        ? pc.addTransceiver(track, { direction: sendOnly ? 'sendonly' : 'sendrecv', streams: [stream] })
         : pc.addTransceiver(kind, { direction: 'recvonly' });
       if (kind === 'video') preferH264(tr);
     }

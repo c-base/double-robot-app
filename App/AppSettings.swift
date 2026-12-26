@@ -61,6 +61,9 @@ final class AppSettings {
     var allowTakeover: Bool {
         didSet { defaults.set(allowTakeover, forKey: Key.allowTakeover) }
     }
+    var congressMode: Bool {
+        didSet { defaults.set(congressMode, forKey: Key.congressMode) }
+    }
     var requireVideoForDriving: Bool {
         didSet { defaults.set(requireVideoForDriving, forKey: Key.requireVideoForDriving) }
     }
@@ -113,6 +116,7 @@ final class AppSettings {
         maxTurn = defaults.double(forKey: Key.maxTurn).clamped(to: 0.1...1)
         requireCode = defaults.bool(forKey: Key.requireCode)
         allowTakeover = defaults.bool(forKey: Key.allowTakeover)
+        congressMode = defaults.bool(forKey: Key.congressMode)
         requireVideoForDriving = defaults.bool(forKey: Key.requireVideoForDriving)
         stunURL = defaults.string(forKey: Key.stunURL) ?? ""
         robotSource = RobotSource(rawValue: defaults.string(forKey: Key.robotSource) ?? "") ?? .auto
@@ -152,6 +156,7 @@ final class AppSettings {
             requireCode: requireCode,
             accessCode: accessCode,
             requireVideoForDriving: requireVideoForDriving,
+            congressMode: congressMode,
             iceServers: stun.isEmpty ? [] : [IceServer(url: stun)],
             maxMediaPeers: MediaEngine.maxPeers
         )
@@ -175,6 +180,7 @@ final class AppSettings {
         static let requireCode = "requireCode"
         static let accessCode = "accessCode"
         static let allowTakeover = "allowTakeover"
+        static let congressMode = "congressMode"
         static let requireVideoForDriving = "requireVideoForDriving"
         static let stunURL = "stunURL"
         static let robotSource = "robotSource"

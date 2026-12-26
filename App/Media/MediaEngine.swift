@@ -32,6 +32,13 @@ final class MediaEngine: MediaSignaling {
     private(set) var isCapturing = false
     private(set) var thermalStepDown = false
 
+    var congressMode = false {
+        didSet {
+            localVideo.isEnabled = !congressMode
+            updateCapture()
+        }
+    }
+
     /// Keeps the camera running without peers (settings preview for calibrating the trim).
     var previewRequested = false {
         didSet { updateCapture() }
@@ -102,6 +109,7 @@ final class MediaEngine: MediaSignaling {
     // MARK: MediaSignaling
 
     func handleOffer(client: ClientID, sdp: String) async throws -> String {
+        guard active else { throw MediaError.unavailable }
         if let old = peers.removeValue(forKey: client) {
             old.close()
             peerStates[client] = nil
@@ -118,10 +126,12 @@ final class MediaEngine: MediaSignaling {
             try await session.setRemoteOffer(sdp)
             logger.debug("remote description set for \(client.rawValue, privacy: .public)")
             guard peers[client] === session else { throw MediaError.offerFailed("replaced or closed") }
-            session.attach(audio: localAudio, video: localVideo)
+            session.attach(audio: localAudio, video: congressMode ? nil : localVideo)
             let answer = try await session.answer()
             guard peers[client] === session else { throw MediaError.offerFailed("replaced or closed") }
-            session.applyVideoSenderParameters(maxBitrate: Self.maxBitrate, maxFramerate: Self.maxFramerate)
+            if !congressMode {
+                session.applyVideoSenderParameters(maxBitrate: Self.maxBitrate, maxFramerate: Self.maxFramerate)
+            }
             logger.info("""
                 answered \(client.rawValue, privacy: .public): receives video \(session.receivesVideo), \
                 audio \(session.receivesAudio)
@@ -216,14 +226,15 @@ final class MediaEngine: MediaSignaling {
             }
         for session in peers.values { session.setAudioEnabled(session === presenter) }
         if presenterID != presenter?.client { presenterID = presenter?.client }
-        let video = presenter.flatMap { $0.receivesVideo ? $0.remoteVideo : nil }
+        let showVideo = !congressMode || presenter?.client == driver
+        let video = showVideo && presenter?.receivesVideo == true ? presenter?.remoteVideo : nil
         if presenterVideo !== video { presenterVideo = video }
     }
 
     // MARK: Capture
 
     private func updateCapture() {
-        let want = active && (!peers.isEmpty || previewRequested)
+        let want = active && !congressMode && (!peers.isEmpty || previewRequested)
         guard want != isCapturing else { return }
         isCapturing = want
         if want { capturer.start() } else { capturer.stop() }

@@ -5,6 +5,12 @@ const $ = (id) => document.getElementById(id);
 
 export function getElements() {
   return {
+    congress: $('congress'),
+    congressStatus: $('congress-status'),
+    messageForm: $('message-form'),
+    displayText: $('display-text'),
+    clearText: $('clear-text'),
+    shareCamera: $('share-camera'),
     remoteVideo: $('remote-video'),
     selfView: $('self-view'),
     videoMsg: $('video-msg'),
@@ -103,7 +109,7 @@ const text = (t) => document.createTextNode(t);
 function secureLinks(code) {
   const url = httpsURL(code);
   return [
-    text('For two-way video open '),
+    text('To share your camera or microphone, open '),
     link(url, url.split('#')[0]),
     text(' and accept the certificate warning. If that page won\'t connect (iPhone/iPad), '),
     link(certURL(), 'install the robot\'s certificate'),
@@ -201,7 +207,7 @@ export function createUI(els) {
     }
 
     chip(els.st.clients, session ? String(session.clients) : '–', '',
-      session ? `${session.clients} connected, ${session.mediaPeers} with video` : 'Connected browsers');
+      session ? `${session.clients} connected, ${session.mediaPeers} with media` : 'Connected browsers');
   }
 
   function renderRole(s) {
@@ -237,7 +243,10 @@ export function createUI(els) {
 
     els.btnCam.setAttribute('aria-pressed', String(camOn));
     els.btnCam.setAttribute('aria-label', camOn ? 'Turn camera off' : 'Turn camera on');
-    els.btnCam.hidden = !canCapture;
+    els.btnCam.hidden = !canCapture || s.congressMode;
+    els.btnCam.disabled = els.btnMic.disabled = els.shareCamera.disabled = s.acquiring;
+    els.shareCamera.hidden = !canCapture;
+    els.shareCamera.textContent = camOn ? 'Return to text' : 'Use my camera';
     setIcon(els.btnCam, camOn ? 'i-cam' : 'i-cam-off');
 
     const soundOn = !s.remoteMuted;
@@ -298,12 +307,24 @@ export function createUI(els) {
         detail = 'Reconnecting to the robot…';
       }
     }
-    els.videoMsg.hidden = !title;
+    const congress = s.congressMode && s.conn === 'joined';
+    els.congress.hidden = !congress;
+    els.messageForm.hidden = s.role !== 'driver';
+    if (congress) {
+      const problem = ['failed', 'unavailable', 'full', 'reconnecting'].includes(s.media);
+      els.congressStatus.textContent = problem ? 'Media unavailable. Controls still work.'
+        : s.role !== 'driver' ? 'Take control to post a message.'
+        : s.localStream?.getVideoTracks().length ? 'Sharing your camera' : 'Drive without video';
+    }
+    els.remoteVideo.hidden = s.congressMode;
+    $('stage').setAttribute('aria-label', s.congressMode ? 'Congress mode' : 'Robot camera');
+    els.tapToPlay.textContent = s.congressMode ? 'Tap for audio' : 'Tap to start video';
+    els.videoMsg.hidden = congress || !title;
     els.videoMsgTitle.textContent = title;
     els.videoMsgDetail.textContent = detail;
     els.videoMsgDetail.hidden = !detail;
     els.tapToPlay.hidden = !s.needsTapToPlay;
-    els.stall.hidden = !s.videoStalled;
+    els.stall.hidden = s.congressMode || !s.videoStalled;
   }
 
   function renderBanner(s) {
@@ -375,6 +396,11 @@ export function createUI(els) {
   function renderOverlay(s) {
     els.overlay.hidden = !s.showConnect;
     if (!s.showConnect) return;
+    els.inSendCam.closest('label').hidden = s.congressMode;
+    $('connect-title').textContent = s.congressMode ? '40C3 · double robot' : 'double robot';
+    $('connect-sub').textContent = s.congressMode
+      ? 'The iPad camera is off. You can drive, post a message or share your camera after joining.'
+      : 'Use the code on the iPad if required.';
     els.connectBtn.disabled = s.connectBusy;
     els.connectBtn.textContent = s.connectBusy ? 'Connecting…' : 'Connect';
     els.connectError.hidden = !s.connectError;
@@ -383,7 +409,7 @@ export function createUI(els) {
     els.connectInsecure.hidden = !insecure;
     if (insecure) {
       els.connectInsecure.replaceChildren(
-        text('Not secure: your camera and mic can\'t be sent from this page. You can still watch, listen and drive. '),
+        text('Not secure: your camera and mic can\'t be sent from this page. You can still listen and drive. '),
         ...secureLinks(s.code),
       );
       els.inSendCam.closest('fieldset').hidden = true;
@@ -391,6 +417,7 @@ export function createUI(els) {
   }
 
   function render(s) {
+    document.documentElement.classList.toggle('congress', s.congressMode);
     renderConnection(s);
     renderStatus(s);
     renderRole(s);

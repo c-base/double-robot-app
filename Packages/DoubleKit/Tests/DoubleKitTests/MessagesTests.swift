@@ -33,6 +33,7 @@ import Testing
 
     @Test(arguments: [
         #"{"type":"nope"}"#,
+        #"{"type":"displayText","text":"\#(String(repeating: "x", count: 101))"}"#,
         #"{"type":"drive","throttle":"fast","turn":0}"#,
         #"{"type":"drive","throttle":0.1}"#,
         #"{"type":"pole","action":"sideways"}"#,
@@ -63,7 +64,7 @@ import Testing
     private let statusJSON = #"""
         {"robot":{"connected":true,"battery":0.5,"charging":false,"fullyCharged":false,"kickstand":"retracted","poleHeight":null,"firmware":"2.1","serial":"D2-1"},
          "ipad":{"battery":0.75,"charging":true,"thermal":"fair"},
-         "session":{"driverId":"c1-ab","clients":2,"mediaPeers":1},
+         "session":{"driverId":"c1-ab","clients":2,"mediaPeers":1,"congressMode":false},
          "ts":1700000000000}
         """#
 
@@ -91,7 +92,7 @@ import Testing
         let payload = StatusPayload(robot: .disconnected, ipad: IPadStatus(), session: SessionSummary(), ts: 1)
         try expectJSON(.status(payload), equals: """
             {"type":"status","robot":{"connected":false,"battery":null,"charging":false,"fullyCharged":false,"kickstand":"unknown","poleHeight":null},
-             "ipad":{"battery":null,"charging":false,"thermal":"nominal"},"session":{"driverId":null,"clients":0,"mediaPeers":0},"ts":1}
+             "ipad":{"battery":null,"charging":false,"thermal":"nominal"},"session":{"driverId":null,"clients":0,"mediaPeers":0,"congressMode":false},"ts":1}
             """)
     }
 

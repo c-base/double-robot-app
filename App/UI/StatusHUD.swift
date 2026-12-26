@@ -10,6 +10,9 @@ struct StatusHUD: View {
         let robot = model.robotStatus
         let ipad = model.ipadStatus
         FlowLayout(spacing: 14) {
+            if model.settings.congressMode {
+                Label("40C3", systemImage: "video.slash").foregroundStyle(CongressTheme.green)
+            }
             reading(robot.connected ? .green : .red, "Robot", robot.connected ? nil : "off", prominent: true)
             if robot.connected {
                 if let battery = robot.battery {
@@ -36,8 +39,8 @@ struct StatusHUD: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .background(ConsoleTheme.background.opacity(0.94))
-        .overlay(alignment: .bottom) { ConsoleTheme.orange.frame(height: 2) }
+        .background((model.settings.congressMode ? CongressTheme.dark : ConsoleTheme.background).opacity(0.94))
+        .overlay(alignment: .bottom) { (model.settings.congressMode ? CongressTheme.green : ConsoleTheme.orange).frame(height: 2) }
         .allowsHitTesting(false)
     }
 
@@ -66,7 +69,7 @@ struct StatusHUD: View {
             Text(title.uppercased())
                 .font(prominent ? .headline.weight(.black) : .caption.bold())
                 .tracking(0.6)
-                .foregroundStyle(prominent ? ConsoleTheme.orange : ConsoleTheme.silver)
+                .foregroundStyle(prominent ? (model.settings.congressMode ? CongressTheme.green : ConsoleTheme.orange) : ConsoleTheme.silver)
             if let value, !value.isEmpty { Text(value) }
         }
         .lineLimit(1)

@@ -46,6 +46,9 @@ targets:
       path: Config/Info.plist
       properties:
         CFBundleDisplayName: Double
+        UIAppFonts:
+          - Web/fonts/jersey-10-latin-400-normal.ttf
+          - Web/fonts/Hack-Regular.ttf
         CFBundleShortVersionString: "0.1.0"
         CFBundleVersion: "1"
         UILaunchScreen: {}

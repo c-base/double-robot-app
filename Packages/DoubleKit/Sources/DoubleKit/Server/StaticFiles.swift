@@ -79,6 +79,7 @@ public struct StaticFiles: Sendable {
         case "webp": "image/webp"
         case "ico": "image/x-icon"
         case "txt": "text/plain; charset=utf-8"
+        case "ttf": "font/ttf"
         case "woff2": "font/woff2"
         case "woff": "font/woff"
         case "wasm": "application/wasm"
