@@ -509,6 +509,10 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .congress .primary:hover, #message-form button:hover { background: var(--text); color: var(--bg); }
 .congress #app { display: flex; flex-direction: column; }
 .congress #statusbar { position: static; order: -1; }
+.congress .banner {
+  position: static; order: -1; transform: none; align-self: center;
+  padding: 4px 8px; font-size: 13px;
+}
 .congress #controls { position: relative; background: none; }
 .congress #stage {
   position: relative; top: auto; flex: 1; min-height: 0;
@@ -535,6 +539,17 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   .congress-head img { width: 66px; }
   .congress #self-view { top: auto; right: 8px; bottom: calc(var(--safe-b) + 234px); width: 76px; max-height: 48px; }
   .congress #controls { padding-top: 6px; }
+}
+
+@media (max-width: 820px) and (orientation: portrait) {
+  .congress #stage { padding-block: 4px 52px; }
+  .congress #stage:has(+ #self-view:not([hidden])) { padding-bottom: 4px; }
+  .congress #self-view { position: static; align-self: flex-end; margin-right: 12px; height: 48px; }
+  .congress .drive-hint { padding: 4px 8px; max-width: calc(100% - var(--safe-l) - var(--safe-r) - 112px); }
+}
+
+@media (max-width: 380px) {
+  #message-form { padding: 6px; gap: 6px; margin-top: 6px; }
 }
 
 @media (max-height: 500px) and (orientation: landscape) {

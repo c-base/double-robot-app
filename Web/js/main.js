@@ -432,8 +432,8 @@ async function startMedia() {
       ui.toast(`No ${missing.join(' or ')} (${describeMediaError(error)}).`, 'warn', 5000);
     }
   }
-  if (!canCaptureMedia() && !congressMode) {
-    update({ insecureReason: 'Your camera and microphone are unavailable.' });
+  if (!canCaptureMedia()) {
+    update({ insecureReason: congressMode ? null : 'Your camera and microphone are unavailable.' });
   }
   await rtc.start(state.localStream);
 }

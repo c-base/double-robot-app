@@ -139,7 +139,8 @@
     const editor = get('display-text');
     editor.focus();
     editor.value = 'Unfinished message';
-    const other = new WebSocket(`ws://${location.host}/ws`);
+    const { signalingURL } = await import('/js/signaling.js');
+    const other = new WebSocket(signalingURL());
     try {
       other.onopen = () => other.send(JSON.stringify({
         type: 'join', v: 1, code: get('in-code').value, clientKey: 'takeover-test', wantControl: false,
