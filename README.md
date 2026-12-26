@@ -95,3 +95,9 @@ Ports: 8443 (HTTPS + `wss`) and 8080 (HTTP + `ws`). Override with launch argumen
 Turn on Guided Access (Settings › Accessibility › Guided Access) and start it in the app, so
 nobody can leave the app. Keep the iPad charging while docked. The robot stops whenever the app
 isn't in the foreground.
+
+## License
+
+This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy
+of the MPL was not distributed with this file, You can obtain one at
+https://mozilla.org/MPL/2.0/. The full text is in [LICENSE](LICENSE).
