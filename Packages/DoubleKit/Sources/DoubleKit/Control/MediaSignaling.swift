@@ -17,6 +17,9 @@ public protocol MediaSignaling: AnyObject, Sendable {
     /// clients already have media; any other error means `offer_failed`.
     func handleOffer(client: ClientID, sdp: String) async throws -> String
 
+    /// In Congress mode, accept incoming video only for an opted-in offer from the current driver.
+    func handleOffer(client: ClientID, sdp: String, shareCamera: Bool) async throws -> String
+
     /// Adds a browser ICE candidate. `nil` means end of candidates. Ignored if the client has
     /// no peer connection.
     func handleRemoteCandidate(client: ClientID, candidate: IceCandidate?) async
@@ -27,6 +30,13 @@ public protocol MediaSignaling: AnyObject, Sendable {
     /// The driver changed (`nil` = no driver). The engine shows and plays the driver's media,
     /// or the oldest receiving peer when there is no driver.
     func driverDidChange(_ driver: ClientID?) async
+}
+
+public extension MediaSignaling {
+    /// Compatibility for engines that do not implement Congress mode.
+    func handleOffer(client: ClientID, sdp: String, shareCamera: Bool) async throws -> String {
+        try await handleOffer(client: client, sdp: sdp)
+    }
 }
 
 public enum MediaEvent: Sendable, Equatable {

@@ -444,6 +444,28 @@ import Testing
         await hub.stop()
     }
 
+    @Test func congressVideoRequiresOptInDuringTheSameTurnAsDriver() async throws {
+        let media = FakeMedia()
+        let hub = await makeHub(media: media, config: HubConfig(requireCode: false, congressMode: true))
+        let (driver, reader, _) = try await joined(hub, key: "driver")
+
+        // Hold the queue while this driver gives up control and takes it back.
+        media.setOfferDelay(.milliseconds(500))
+        driver.receive(#"{"type":"offer","sdp":"legacy"}"#)
+        try await eventually { media.calls.offers.count == 1 }
+        driver.receive(#"{"type":"offer","sdp":"old","shareCamera":true}"#)
+        driver.receive(#"{"type":"releaseControl"}"#)
+        driver.receive(#"{"type":"offer","sdp":"viewer","shareCamera":true}"#)
+        driver.receive(#"{"type":"takeControl"}"#)
+        driver.receive(#"{"type":"offer","sdp":"fresh","shareCamera":true}"#)
+        _ = try await reader.next("role")
+        _ = try await reader.next("role")
+        media.setOfferDelay(.zero)
+        for _ in 0..<4 { _ = try await reader.next("answer") }
+        #expect(media.calls.cameraOffers == ["fresh"])
+        await hub.stop()
+    }
+
     @Test func congressMessageBelongsToCurrentDriver() async throws {
         let hub = await makeHub(config: HubConfig(requireCode: false, congressMode: true))
         let (driver, _, _) = try await joined(hub, key: "d")

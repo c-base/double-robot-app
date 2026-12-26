@@ -154,6 +154,7 @@ final class ClientReader: @unchecked Sendable {
 final class FakeMedia: MediaSignaling, @unchecked Sendable {
     struct Calls {
         var offers: [ClientID] = []
+        var cameraOffers: [String] = []
         var candidates: [(ClientID, IceCandidate?)] = []
         var left: [ClientID] = []
         var drivers: [ClientID?] = []
@@ -182,6 +183,11 @@ final class FakeMedia: MediaSignaling, @unchecked Sendable {
     func setOfferDelay(_ delay: Duration) { offerDelay.withLock { $0 = delay } }
 
     func emit(_ event: MediaEvent) { sink.yield(event) }
+
+    func handleOffer(client: ClientID, sdp: String, shareCamera: Bool) async throws -> String {
+        if shareCamera { state.withLock { $0.cameraOffers.append(sdp) } }
+        return try await handleOffer(client: client, sdp: sdp)
+    }
 
     func handleOffer(client: ClientID, sdp: String) async throws -> String {
         state.withLock {

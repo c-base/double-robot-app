@@ -15,6 +15,7 @@ import Testing
          ClientMessage.ice(IceCandidate(candidate: "candidate:1 1 udp 1 10.0.0.2 5000 typ host", sdpMid: "0", sdpMLineIndex: 0))),
         (#"{"type":"ice","candidate":{"candidate":"c","sdpMid":null,"sdpMLineIndex":null}}"#,
          ClientMessage.ice(IceCandidate(candidate: "c", sdpMid: nil, sdpMLineIndex: nil))),
+        (#"{"type":"offer","sdp":"v=0","shareCamera":true}"#, ClientMessage.offer(sdp: "v=0", shareCamera: true)),
         (#"{"type":"ice","candidate":null}"#, ClientMessage.ice(nil)),
         (#"{"type":"drive","throttle":0.5,"turn":-0.25}"#, ClientMessage.drive(throttle: 0.5, turn: -0.25)),
         (#"{"type":"drive","throttle":3,"turn":-7}"#, ClientMessage.drive(throttle: 1, turn: -1)),

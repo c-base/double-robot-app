@@ -6,7 +6,7 @@ import Foundation
 /// A message from a browser (or test client).
 public enum ClientMessage: Sendable, Equatable, Decodable {
     case join(Join)
-    case offer(sdp: String)
+    case offer(sdp: String, shareCamera: Bool = false)
     /// `nil` = end of candidates.
     case ice(IceCandidate?)
     /// `throttle` and `turn` in -1...1 (clamped on decode); forward and right are positive.
@@ -36,7 +36,7 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case type, v, clientKey, name, code, wantControl, sdp, candidate, throttle, turn, action, t, text
+        case type, v, clientKey, name, code, wantControl, sdp, shareCamera, candidate, throttle, turn, action, t, text
     }
 
     public init(from decoder: any Decoder) throws {
@@ -56,7 +56,10 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
                 wantControl: try c.decodeIfPresent(Bool.self, forKey: .wantControl) ?? false
             ))
         case "offer":
-            self = .offer(sdp: try c.decode(String.self, forKey: .sdp))
+            self = .offer(
+                sdp: try c.decode(String.self, forKey: .sdp),
+                shareCamera: try c.decodeIfPresent(Bool.self, forKey: .shareCamera) ?? false
+            )
         case "ice":
             self = .ice(try c.decodeIfPresent(IceCandidate.self, forKey: .candidate))
         case "drive":

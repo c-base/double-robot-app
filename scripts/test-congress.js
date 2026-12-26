@@ -52,7 +52,9 @@
       return [...stats.values()].some((s) => s.type === 'outbound-rtp' && s.framesSent > 0);
     }, 'Driver video did not reach the outgoing stream');
     check(!remote.getVideoTracks().length, 'iPad sent video');
+    get('share-camera').focus();
     get('share-camera').click();
+    check(document.activeElement === get('display-text'), 'Return to text exposed drive keys');
     check(camera.readyState === 'ended', 'Returning to text left the camera on');
     check(local().getAudioTracks()[0] === mic && mic.readyState === 'live', 'Lost the microphone');
 
@@ -165,13 +167,17 @@
         if (message.type === 'answer') answer = message.sdp;
       };
       await waitFor(() => joined, 'Second browser did not join as viewer');
-      const offer = await viewer.createOffer();
-      await viewer.setLocalDescription(offer);
-      other.send(JSON.stringify({ type: 'offer', sdp: offer.sdp }));
-      await waitFor(() => answer, 'No answer to viewer offer');
-      await viewer.setRemoteDescription({ type: 'answer', sdp: answer });
-      check(sound.currentDirection === 'recvonly', 'Viewer lost iPad audio');
-      check(video.currentDirection === 'inactive', 'iPad accepted viewer video');
+      async function expectAudioOnly(options, reason) {
+        answer = null;
+        const offer = await viewer.createOffer();
+        await viewer.setLocalDescription(offer);
+        other.send(JSON.stringify({ type: 'offer', sdp: offer.sdp, ...options }));
+        await waitFor(() => answer, 'No answer to video offer');
+        await viewer.setRemoteDescription({ type: 'answer', sdp: answer });
+        check(sound.currentDirection === 'recvonly', 'Lost iPad audio');
+        check(video.currentDirection === 'inactive', reason);
+      }
+      await expectAudioOnly({ shareCamera: true }, 'iPad accepted viewer video');
       other.send('{"type":"takeControl"}');
       await waitFor(() => shared.readyState === 'ended', 'Takeover left the driver camera on');
       check(editor.value === '' && editor.readOnly, 'Viewer kept an editable draft');
@@ -180,6 +186,7 @@
       check(editor.dispatchEvent(space), 'Space triggered E-STOP while typing after takeover');
       editor.blur();
       await waitFor(() => get('message-form').hidden, 'Viewer kept the message form after blur');
+      await expectAudioOnly({}, 'Legacy driver video appeared without opting in');
     } finally {
       viewer.close();
       other.close();

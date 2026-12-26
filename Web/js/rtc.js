@@ -131,10 +131,12 @@ export class RtcSession {
     this.#state('negotiating');
 
     const stream = this.#localStream;
+    let shareCamera = false;
     for (const kind of ['video', 'audio']) {
       const track = stream?.getTracks().find((t) => t.kind === kind && t.readyState === 'live');
       const sendOnly = this.#congressMode && kind === 'video';
       if (sendOnly && !track) continue;
+      if (sendOnly) shareCamera = true;
       const tr = track
         ? pc.addTransceiver(track, { direction: sendOnly ? 'sendonly' : 'sendrecv', streams: [stream] })
         : pc.addTransceiver(kind, { direction: 'recvonly' });
@@ -178,7 +180,9 @@ export class RtcSession {
       if (gen !== this.#gen) return;
       await pc.setLocalDescription(offer);
       if (gen !== this.#gen) return;
-      if (!this.#send({ type: 'offer', sdp: pc.localDescription.sdp })) {
+      const message = { type: 'offer', sdp: pc.localDescription.sdp };
+      if (shareCamera) message.shareCamera = true;
+      if (!this.#send(message)) {
         // Socket is down; the next `welcome` starts over.
         return;
       }

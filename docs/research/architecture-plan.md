@@ -289,18 +289,17 @@ Every message is a flat JSON object with a `"type"` field. Numbers are JSON numb
 `GET /mode` returns `normal` or `congress` for the join page. The browser checks
 `welcome.status.session.congressMode` before requesting media. In Congress mode
 the iPad never captures or sends video. Audio still works. Only the driver can
-show a message or opt into sending video. The iPad answers viewer video offers
-as inactive. Changing drivers clears the message and revokes video sharing.
-Sharing again requires a new offer as driver.
-The robot accepts drive and pole commands without video in
-this mode. Changing modes stops the robot and closes the sessions.
+show a message or opt into sending video. The iPad answers video as inactive
+unless the current driver explicitly sets `shareCamera` on the offer. Changing
+drivers clears the message and revokes video sharing, including queued offers.
+The robot accepts drive and pole commands without video in this mode. Changing modes stops the robot and closes the sessions.
 
 **Client → server**
 
 | type | fields | notes |
 |---|---|---|
 | `join` | `v:1, clientKey:string, name?:string, code?:string, wantControl:bool` | must be the first message; anything else first gets `error bad_message` and the socket closes |
-| `offer` | `sdp:string` | replaces any existing peer connection for this client |
+| `offer` | `sdp:string, shareCamera?:bool` | Replaces the client's peer connection. Congress mode requires `shareCamera: true` for driver video. Normal mode ignores it. |
 | `ice` | `candidate: {candidate:string, sdpMid:string\|null, sdpMLineIndex:number\|null} \| null` | `null` = end of candidates |
 | `displayText` | `text:string` | Only the driver in Congress mode can set the message. The limit is 100 UTF-16 code units. Whitespace collapses to single spaces. Empty text clears the display. |
 | `drive` | `throttle:number[-1,1], turn:number[-1,1]` | forward is +, right is +; 20 Hz while held, one zero on release; driver only |

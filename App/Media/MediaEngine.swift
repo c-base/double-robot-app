@@ -109,6 +109,10 @@ final class MediaEngine: MediaSignaling {
     // MARK: MediaSignaling
 
     func handleOffer(client: ClientID, sdp: String) async throws -> String {
+        try await handleOffer(client: client, sdp: sdp, shareCamera: false)
+    }
+
+    func handleOffer(client: ClientID, sdp: String, shareCamera: Bool) async throws -> String {
         guard active else { throw MediaError.unavailable }
         if let old = peers.removeValue(forKey: client) {
             old.close()
@@ -120,7 +124,7 @@ final class MediaEngine: MediaSignaling {
         }
         logger.info("offer from \(client.rawValue, privacy: .public) (\(sdp.utf8.count) bytes)")
         let session = try makeSession(for: client)
-        if congressMode && client != driver { session.revokeVideo() }
+        if congressMode && (!shareCamera || client != driver) { session.revokeVideo() }
         peers[client] = session
         peerStates[client] = .new
         do {

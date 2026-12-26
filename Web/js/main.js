@@ -263,7 +263,11 @@ function handleMessage(m) {
         ui.toast(m.role === 'driver' ? 'You are driving.' : 'Watching. Use "Take control" to drive.',
           m.role === 'driver' ? 'good' : 'info');
       } else if (wasDriver && m.role === 'driver') {
-        ui.toast('Reconnected. You are still driving.', 'good');
+        if (congressMode && els.displayText.value) {
+          ui.toast('Reconnected. Send your message again to show it on the iPad.', 'info', 5000);
+        } else {
+          ui.toast('Reconnected. You are still driving.', 'good');
+        }
       } else if (wasDriver) {
         ui.toast('Reconnected as a viewer: control was not kept.', 'warn', 5000);
       }
@@ -457,6 +461,7 @@ async function toggleLocal(kind) {
   if (kind === 'video' && state.congressMode) {
     if (state.role !== 'driver') return;
     if (stopCamera()) {
+      els.displayText.focus({ preventScroll: true });
       rtc.restart(state.localStream);
       return;
     }
