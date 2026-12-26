@@ -61,7 +61,7 @@
     try {
       WebSocket.prototype.send = function (data) {
         const message = JSON.parse(data);
-        if (message.type === 'drive' && message.turn) steered = true;
+        if (message.type === 'drive' && (message.turn || message.throttle)) steered = true;
         else send.call(this, data);
       };
       get('display-text').focus();
@@ -70,6 +70,19 @@
       document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { ...arrow, repeat: true }));
       await new Promise((resolve) => setTimeout(resolve, 160));
       check(!steered, 'An editing key repeat started steering');
+      window.dispatchEvent(new KeyboardEvent('keyup', arrow));
+      get('display-text').focus();
+      window.__double.sig.stop();
+      await waitFor(() => get('btn-estop').disabled, 'Did not disconnect');
+      window.dispatchEvent(new KeyboardEvent('keydown', arrow));
+      window.__double.sig.start();
+      await waitFor(() => !get('btn-estop').disabled, 'Failed to rejoin Congress mode');
+      check(document.activeElement === get('display-text'), 'Reconnection moved focus out of the editor');
+      const letter = { bubbles: true, code: 'KeyW', key: 'w' };
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', letter));
+      await new Promise((resolve) => setTimeout(resolve, 160));
+      document.activeElement.dispatchEvent(new KeyboardEvent('keyup', letter));
+      check(!steered, 'Interrupted editing started motion after reconnect');
     } finally {
       document.activeElement.dispatchEvent(new KeyboardEvent('keyup', arrow));
       WebSocket.prototype.send = send;
@@ -104,6 +117,16 @@
     get('btn-control').click();
     await waitFor(() => shared.readyState === 'ended', 'Release left the driver camera on');
     check(get('message-form').hidden && get('display-text').value === '', 'Viewer kept the draft');
+    // An access code change brings the join form back. A fresh choice overrides retained tracks.
+    if (get('in-code').value) {
+      window.__double.state.code = 'expired';
+      window.__double.sig.start();
+      await waitFor(() => !get('connect-overlay').hidden, 'Expected a fresh access code prompt');
+      get('in-send-mic').checked = false;
+      get('connect-form').requestSubmit();
+      await waitFor(() => !get('congress').hidden && remote.getAudioTracks().length, 'Could not rejoin');
+      check(secondMic.readyState === 'ended' && !local()?.getAudioTracks().length, 'Rejoin ignored mic opt-out');
+    }
     return 'Congress camera and control checks passed';
   } finally {
     media.getUserMedia = original;

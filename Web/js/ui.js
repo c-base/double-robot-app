@@ -10,6 +10,7 @@ export function getElements() {
     messageForm: $('message-form'),
     displayText: $('display-text'),
     clearText: $('clear-text'),
+    showText: $('message-form').querySelector('[type=submit]'),
     shareCamera: $('share-camera'),
     remoteVideo: $('remote-video'),
     selfView: $('self-view'),
@@ -311,12 +312,17 @@ export function createUI(els) {
         detail = 'Reconnecting to the robot…';
       }
     }
-    const congress = s.congressMode && s.conn === 'joined';
+    // Keep the focused editor mounted during a retry. Typing must never become driving.
+    const joined = s.conn === 'joined';
+    const congress = s.congressMode && s.joinedOnce;
+    els.clearText.disabled = els.showText.disabled = !joined;
+    if (!joined) els.shareCamera.disabled = true;
     els.congress.hidden = !congress;
     els.messageForm.hidden = s.role !== 'driver';
     if (congress) {
       const problem = ['failed', 'unavailable', 'full', 'reconnecting'].includes(s.media);
-      els.congressStatus.textContent = s.acquiring && s.media === 'idle' ? 'Waiting for microphone permission…'
+      els.congressStatus.textContent = !joined ? 'Reconnecting…'
+        : s.acquiring && s.media === 'idle' ? 'Waiting for microphone permission…'
         : problem ? 'Media unavailable. Controls still work.'
         : s.role !== 'driver' ? 'Take control to post a message.'
         : s.localStream?.getVideoTracks().length ? 'Sharing your camera' : 'Drive without video';
@@ -379,6 +385,8 @@ export function createUI(els) {
       if (!robot.connected) {
         hint = 'Robot offline: driving is unavailable';
         tone = 'bad';
+      } else if (s.keyboardPaused) {
+        hint = 'Congress mode ended. Click or press Esc to resume keyboard controls.';
       } else if (s.role === 'driver' && robot.kickstand === 'deployed') {
         hint = 'Parked: press Stand to drive';
       }

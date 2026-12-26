@@ -225,6 +225,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   window.addEventListener('keydown', (e) => {
     if (isTextField(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (gate.keyboardPaused && e.code !== 'Space') return;
     focused = true;
     if (e.key === 'Shift') {
       if (!shiftHeld) { shiftHeld = true; onBoostChange?.(true); }
@@ -239,7 +240,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     if (dir) {
       e.preventDefault();
       // The first keydown may have been in the message field before focus changed.
-      if (!e.repeat && !keys[dir]) { keys[dir] = true; inputChanged(); }
+      if (canDrive() && !e.repeat && !keys[dir]) { keys[dir] = true; inputChanged(); }
       return;
     }
     if (e.repeat) return;
@@ -328,9 +329,10 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   els.joystick.addEventListener('pointerdown', (e) => {
     // One finger owns the stick; extra fingers (multi-touch) are ignored.
-    if (joy.pointerId !== null || els.joystick.classList.contains('disabled') || e.button > 0) return;
-    e.preventDefault();
+    if (joy.pointerId !== null || e.button > 0) return;
     focused = true;
+    if (!canDrive()) return;
+    e.preventDefault();
     // Leave the message field so Space stops motion while the stick is held.
     els.joystick.focus({ preventScroll: true });
     joy.pointerId = e.pointerId;

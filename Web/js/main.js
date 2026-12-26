@@ -96,6 +96,7 @@ const state = {
   needsTapToPlay: false,
   // input
   boost: false,
+  keyboardPaused: false,
   needsNeutral: false,     // held input must be released before driving (after a halt)
   estop: null,             // { who, at } from the last `estop` message
 
@@ -126,6 +127,7 @@ function update(patch) {
         connected: state.conn === 'joined',
         driver: state.role === 'driver',
         robot: state.status?.robot?.connected === true,
+        keyboardPaused: state.keyboardPaused,
         stalled: !state.congressMode && state.videoStalled,
       });
     } catch (err) {
@@ -194,7 +196,7 @@ const sig = new Signaling({
     if (s === 'closed') {
       rtc.close();
       if (state.congressMode) stopCamera();
-      els.displayText.value = '';
+      if (document.activeElement !== els.displayText) els.displayText.value = '';
     }
     const patch = { conn: s, retryInMs: info.retryInMs ?? 0, rtt: s === 'closed' ? null : state.rtt };
     if (s === 'waiting') patch.failedAttempts = state.failedAttempts + 1;
@@ -229,6 +231,11 @@ function handleMessage(m) {
         stopCamera();
         els.inSendCam.checked = false;
       }
+      if (!congressMode && document.activeElement === els.displayText) {
+        // A mode change removes the editor while the driver may still be typing.
+        update({ keyboardPaused: true });
+      }
+      if (!congressMode || m.role !== 'driver') els.displayText.value = '';
       if (congressMode || state.congressMode) stall.reset();
       const wasJoined = state.joinedOnce;
       const wasDriver = state.role === 'driver';
@@ -348,6 +355,9 @@ const ERROR_KIND = { robot_disconnected: 'warn', not_driver: 'warn' };
 function promptForCode() {
   sig.stop();
   rtc.close();
+  // A new Connect must honor the new media choices, even after an automatic retry.
+  state.localStream?.getTracks().forEach((track) => track.stop());
+  setLocalStream(null);
   const already = state.showConnect && state.connectError;
   update({
     showConnect: true,
@@ -498,7 +508,7 @@ async function onConnect(e) {
   store.set('localStorage', 'double.name', name);
   store.set('localStorage', 'double.code', code);
   requestMediaOnJoin = true;
-  update({ name, code, connectBusy: true, connectError: null, insecureReason: null });
+  update({ name, code, connectBusy: true, connectError: null, insecureReason: null, acquiring: false });
 
   // Inside the click: lets the remote <video> play with sound later (autoplay policies).
   els.remoteVideo.muted = false;
@@ -542,10 +552,18 @@ function wire() {
     });
   });
 
+  function resumeKeyboard() {
+    if (state.keyboardPaused) update({ keyboardPaused: false });
+  }
+  window.addEventListener('pointerdown', resumeKeyboard);
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') resumeKeyboard();
+  });
   els.displayText.addEventListener('focus', () => controls.halt({ clearInputs: true }));
   els.messageForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (state.congressMode && state.role === 'driver' && send({ type: 'displayText', text: els.displayText.value })) {
+    if (state.conn !== 'joined' || !state.congressMode || state.role !== 'driver') return;
+    if (send({ type: 'displayText', text: els.displayText.value })) {
       if (stopCamera()) rtc.restart(state.localStream);
       els.displayText.blur();
     }
