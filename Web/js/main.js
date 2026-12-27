@@ -127,6 +127,10 @@ function update(patch) {
       controls?.setGate({
         connected: state.conn === 'joined',
         driver: state.role === 'driver',
+        standing: state.status?.robot?.kickstand === 'retracted',
+        poleHeight: state.status?.robot?.poleHeight,
+        // Never queue hands-free motion while the video connection is being established.
+        autoReady: state.congressMode || state.media === 'connected' || state.media === 'unavailable',
         robot: state.status?.robot?.connected === true,
         keyboardPaused: state.keyboardPaused,
         stalled: !state.congressMode && state.videoStalled,
@@ -697,6 +701,8 @@ function wire() {
   controls = createControls({
     els: {
       joystick: els.joystick,
+      rotateLeft: els.rotateLeft,
+      rotateRight: els.rotateRight,
       poleUp: els.poleUp,
       poleDown: els.poleDown,
       park: els.park,

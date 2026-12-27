@@ -8,7 +8,7 @@
 //
 // Messages:
 //   drive {throttle, turn}  every 50 ms (20 Hz) while the input is non-zero, then one zero
-//   pole {action:'up'|'down'} immediately and every 200 ms while held; pole {action:'stop'} on release
+//   pole {action:'up'|'down'} every 200 ms while held or travelling to a limit after a double-tap
 //   kickstand {action:'deploy'|'retract'} on click (Park / Stand)
 //   stop                    E-STOP button or Space, from any role
 //
@@ -20,6 +20,8 @@
 const DRIVE_INTERVAL_MS = 50;
 const POLE_REPEAT_MS = 200;
 const POLE_NUDGE_MS = 400;          // keyboard-activated pole button: one short move
+const TAP_MS = 300;
+const POLE_TRAVEL_MS = 15000;      // Stop even if the robot never reports the limit.
 export const NORMAL_SCALE = 0.6;
 export const BOOST_SCALE = 1.0;
 
@@ -38,7 +40,7 @@ function isTextField(el) {
 }
 
 /**
- * @param els   { joystick, poleUp, poleDown, park, stand, estop, boost }
+ * @param els   { joystick, rotateLeft, rotateRight, poleUp, poleDown, park, stand, estop, boost }
  * @param send  (msg) => boolean
  * @param onEStop  () => void, UI feedback
  * @param onBoostChange (boolean) => void
@@ -49,6 +51,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   const joy = { pointerId: null, throttle: 0, turn: 0 };
   let shiftHeld = false;
   let boostToggle = false;
+  let rotation = 0;
+  let pendingTurn = 0;
   // robot: the robot base is connected (status.robot.connected); the server refuses drive, pole
   // and kickstand with `robot_disconnected` otherwise, so don't send them.
   let gate = { connected: false, driver: false, robot: false, stalled: false };
@@ -61,6 +65,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   // The server latched a stop (E-STOP or Park) and waits for a neutral drive from the driver.
   let rearmPending = false;
   let pole = { dir: null, timer: 0, source: null };
+  let lastTap = null;
 
   function setNeedsNeutral(v) {
     if (needsNeutral === v) return;
@@ -71,7 +76,35 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   const canDrive = () => gate.connected && gate.driver && gate.robot && !gate.stalled && focused && visible;
   const boosting = () => shiftHeld || boostToggle;
 
+  function setRotation(turn) {
+    pendingTurn = 0;
+    rotation = turn;
+    els.rotateLeft.setAttribute('aria-pressed', String(turn < 0));
+    els.rotateRight.setAttribute('aria-pressed', String(turn > 0));
+  }
+
+  function canRotate() {
+    return canDrive() && gate.autoReady && gate.standing && !needsNeutral && !rearmPending &&
+      joy.pointerId === null && !Object.values(keys).some(Boolean);
+  }
+
+  function bindRotation(button, turn) {
+    // A stop or manual input between pointerdown and click cancels the pending tap.
+    button.addEventListener('pointerdown', () => { pendingTurn = canRotate() ? turn : 0; });
+    button.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.repeat) e.preventDefault();
+    });
+    button.addEventListener('click', (e) => {
+      if ((e.detail && pendingTurn !== turn) || !canRotate()) return;
+      setRotation(rotation === turn ? 0 : turn);
+      tick();
+    });
+  }
+  bindRotation(els.rotateLeft, -1);
+  bindRotation(els.rotateRight, 1);
+
   function rawInput() {
+    if (rotation) return { throttle: 0, turn: rotation };
     let throttle = (keys.fwd ? 1 : 0) - (keys.back ? 1 : 0);
     let turn = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
     if (joy.pointerId !== null) {
@@ -117,6 +150,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   /** Stops everything this client is doing; inputs must go neutral before driving again. */
   function halt({ clearInputs = false } = {}) {
+    setRotation(0);
+    lastTap = null;
     if (clearInputs) {
       for (const k in keys) keys[k] = false;
       shiftHeld = false;
@@ -135,14 +170,22 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   // ---------- Pole ----------
 
+  function atLimit(dir) {
+    return gate.poleHeight === (dir === 'up' ? 1 : 0);
+  }
+
   function startPole(dir, source) {
-    if (!canDrive()) return;
-    if (pole.dir === dir) return;
+    lastTap = null;
+    if (!canDrive() || rearmPending) return;
+    if (pole.dir === dir && pole.source !== 'auto') return;
     stopPole();
     pole = { dir, source, timer: 0 };
     send({ type: 'pole', action: dir });
     pole.timer = setInterval(() => {
-      if (!canDrive()) { stopPole(); return; }
+      if (!canDrive() || (pole.source === 'auto' && performance.now() >= pole.deadline)) {
+        stopPole();
+        return;
+      }
       send({ type: 'pole', action: dir });
     }, POLE_REPEAT_MS);
     const btn = dir === 'up' ? els.poleUp : els.poleDown;
@@ -151,7 +194,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   function stopPole(source, { silent = false } = {}) {
     if (!pole.dir) return;
-    if (source && pole.source !== source) return;
+    if (source !== undefined && pole.source !== source) return;
     clearInterval(pole.timer);
     els.poleUp.classList.remove('held');
     els.poleDown.classList.remove('held');
@@ -159,16 +202,36 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     if (!silent && gate.connected && gate.driver && gate.robot) send({ type: 'pole', action: 'stop' });
   }
 
-  function bindHold(btn, dir) {
+  function bindPole(btn, dir) {
     btn.addEventListener('pointerdown', (e) => {
-      if (btn.disabled || e.button > 0) return;
+      if (btn.disabled || e.button > 0 || !canDrive()) return;
       e.preventDefault();
       btn.focus({ preventScroll: true });
+      if (pole.source === 'auto') {
+        stopPole();
+        return;
+      }
+      if (pole.dir || rearmPending) return;
       try { btn.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-      startPole(dir, `ptr${e.pointerId}`);
+      const second = lastTap?.dir === dir && lastTap.type === e.pointerType &&
+        e.timeStamp - lastTap.time <= TAP_MS;
+      startPole(dir, e.pointerId);
+      pole.press = { time: e.timeStamp, x: e.clientX, y: e.clientY, second };
     });
-    const end = (e) => stopPole(`ptr${e.pointerId}`);
-    btn.addEventListener('pointerup', end);
+    btn.addEventListener('pointerup', (e) => {
+      if (pole.source !== e.pointerId) return;
+      const press = pole.press;
+      const tap = e.timeStamp - press.time <= TAP_MS &&
+        Math.hypot(e.clientX - press.x, e.clientY - press.y) <= 16;
+      if (tap && press.second && gate.autoReady && !atLimit(dir)) {
+        pole.source = 'auto';
+        pole.deadline = performance.now() + POLE_TRAVEL_MS;
+        return;
+      }
+      stopPole();
+      if (tap && !press.second && gate.autoReady) lastTap = { dir, time: e.timeStamp, type: e.pointerType };
+    });
+    const end = (e) => stopPole(e.pointerId);
     btn.addEventListener('pointercancel', end);
     btn.addEventListener('lostpointercapture', end);
     btn.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -179,8 +242,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
       setTimeout(() => stopPole('nudge'), POLE_NUDGE_MS);
     });
   }
-  bindHold(els.poleUp, 'up');
-  bindHold(els.poleDown, 'down');
+  bindPole(els.poleUp, 'up');
+  bindPole(els.poleDown, 'down');
 
   // ---------- Kickstand ----------
 
@@ -197,7 +260,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   // ---------- E-STOP ----------
 
-  let lastEStop = 0;
+  let lastEStop = -Infinity;
   function eStop() {
     const now = performance.now();
     if (now - lastEStop < 300) return;   // pointerdown + click from the same press
@@ -239,7 +302,11 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     if (dir) {
       e.preventDefault();
       // The first keydown may have been in the message field before focus changed.
-      if (canDrive() && !e.repeat && !keys[dir]) { keys[dir] = true; inputChanged(); }
+      if (canDrive() && !e.repeat && !keys[dir]) {
+        setRotation(0);
+        keys[dir] = true;
+        inputChanged();
+      }
       return;
     }
     if (e.repeat) return;
@@ -334,6 +401,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     e.preventDefault();
     // Leave the message field so Space stops motion while the stick is held.
     els.joystick.focus({ preventScroll: true });
+    setRotation(0);
     joy.pointerId = e.pointerId;
     try { els.joystick.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     els.joystick.classList.add('active');
@@ -356,6 +424,16 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     gate = { ...gate, ...next };
     const after = canDrive();
     const ctlEnabled = gate.connected && gate.driver && gate.robot;
+    if (!gate.autoReady) {
+      lastTap = null;
+      if (pole.press) pole.press.second = false;
+    }
+    if (pole.source === 'auto' && (!gate.autoReady || atLimit(pole.dir))) stopPole();
+    els.rotateLeft.disabled = els.rotateRight.disabled = !ctlEnabled || !gate.standing || gate.stalled || !gate.autoReady;
+    if ((rotation || pendingTurn) && (!gate.standing || !gate.autoReady)) {
+      setRotation(0);
+      tick();
+    }
     for (const b of [els.poleUp, els.poleDown, els.park, els.stand]) b.disabled = !ctlEnabled;
     els.joystick.classList.toggle('disabled', !ctlEnabled);
     els.joystick.setAttribute('aria-disabled', String(!ctlEnabled));

@@ -100,7 +100,16 @@ Open `https://<ipad-ip>:8443` (shown on the iPad's idle screen, along with a QR 
 access code; the QR code's URL already contains the code). Click **Connect**. The first browser
 to connect drives; others watch and can take over. Drive with W A S D or the arrow keys (Shift
 for full speed), Space stops, R / F move the pole, 1 stands up, 2 parks. You can also drag the
-on-screen joystick. In normal mode, the iPad shows the driver's camera full screen
+on-screen joystick.
+
+While the robot is standing, tap a curved arrow above the joystick to rotate in place.
+Tap the same arrow to stop or the other arrow to reverse. Moving the joystick or pressing a
+drive key cancels rotation.
+
+Hold a pole button to adjust the height. Double-tap it to raise or lower the pole all the way.
+Tap either pole button to stop early. E-STOP stops both rotation and pole movement.
+
+In normal mode, the iPad shows the driver's camera full screen
 and plays their audio. The certificate is self-signed, so the browser warns once per device; click
 through. Each checkout generates its own certificate in `Generated/` (git-ignored).
 

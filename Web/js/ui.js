@@ -43,6 +43,8 @@ export function getElements() {
     btnBoost: $('btn-boost'),
     btnFullscreen: $('btn-fullscreen'),
     joystick: $('joystick'),
+    rotateLeft: $('btn-rotate-left'),
+    rotateRight: $('btn-rotate-right'),
     poleUp: $('btn-pole-up'),
     poleDown: $('btn-pole-down'),
     park: $('btn-park'),

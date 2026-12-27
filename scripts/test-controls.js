@@ -1,0 +1,107 @@
+// Run in the browser console on a fresh localhost double-dev-server join page.
+(async () => {
+  const get = id => document.getElementById(id);
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  async function until(test, message) {
+    const start = performance.now();
+    while (!test()) {
+      check(performance.now() - start < 8000, message);
+      await wait(25);
+    }
+  }
+
+  check(location.hostname === 'localhost' && !get('connect-overlay').hidden, 'Open the dev server join page');
+  get('in-send-mic').checked = get('in-send-cam').checked = false;
+  get('connect-form').requestSubmit();
+  await until(() => !get('btn-stand').disabled, 'No driver controls');
+  check(get('st-robot').title.includes('SIM-0001'), 'Use the simulated robot');
+
+  const messages = [];
+  const send = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (data) {
+    messages.push(JSON.parse(data));
+    return send.call(this, data);
+  };
+  const drive = () => messages.findLast(m => m.type === 'drive');
+  const pole = () => messages.findLast(m => m.type === 'pole')?.action;
+  const height = () => get('st-pole').querySelector('.v').textContent;
+  let nextPointerId = 1;
+  function tap(button, pointerId = nextPointerId++) {
+    for (const type of ['pointerdown', 'pointerup', 'lostpointercapture']) {
+      button.dispatchEvent(new PointerEvent(type, { pointerId, pointerType: 'touch' }));
+    }
+  }
+  const pressed = button => button.getAttribute('aria-pressed') === 'true';
+  try {
+    const left = get('btn-rotate-left');
+    const right = get('btn-rotate-right');
+    check(left && right, 'Missing rotation controls');
+    get('btn-stand').click();
+    await until(() => !left.disabled, 'Rotation unavailable while standing');
+    left.click();
+    await until(() => drive()?.turn < 0, 'No left turn');
+    check(drive().throttle === 0 && pressed(left), 'Left turn must stay in place');
+    right.click();
+    await until(() => drive()?.turn > 0, 'No right turn');
+    check(drive().throttle === 0 && pressed(right) && !pressed(left), 'Wrong direction selected');
+    right.click();
+    check(drive().turn === 0 && !pressed(right), 'Second tap must stop immediately');
+
+    left.click();
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW' }));
+    await until(() => drive().throttle > 0, 'Manual drive did not take over');
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyW' }));
+    check(!pressed(left) && drive().turn === 0, 'Rotation resumed after manual drive');
+
+    const up = get('btn-pole-up');
+    const hold = { pointerId: 10, pointerType: 'touch' };
+    up.dispatchEvent(new PointerEvent('pointerdown', hold));
+    await wait(400);
+    check(pole() === 'up', 'Hold must move the pole');
+    up.dispatchEvent(new PointerEvent('pointerup', hold));
+    check(pole() === 'stop', 'Release must end a hold');
+    tap(up);
+    check(pole() === 'stop', 'A hold must not count as a tap');
+    tap(up, 0);
+    check(pole() === 'up', 'Releasing pointer capture must not cancel full travel');
+    tap(up);
+    check(pole() === 'stop', 'Tap must cancel pole travel');
+
+    left.click();
+    tap(up);
+    tap(up);
+    check(pressed(left) && pole() === 'up', 'Expected both controls to be active');
+    window.dispatchEvent(new Event('blur'));
+    window.dispatchEvent(new Event('focus'));
+    await wait(350);
+    check(!pressed(left) && drive().turn === 0 && pole() === 'stop', 'Motion resumed after blur');
+
+    for (const [dir, limit] of [['up', '100%'], ['down', '0%']]) {
+      const button = get('btn-pole-' + dir);
+      tap(button);
+      check(pole() === 'stop', 'Single tap must stop on release');
+      tap(button);
+      check(pole() === dir, 'Double-tap must keep moving ' + dir);
+      await until(() => height() === limit && pole() === 'stop', 'Failed to stop at ' + limit);
+    }
+
+    right.click();
+    tap(up);
+    tap(up);
+    left.dispatchEvent(new PointerEvent('pointerdown'));
+    get('btn-estop').click();
+    left.dispatchEvent(new MouseEvent('click', { detail: 1 }));
+    check(!pressed(left), 'A press that began before E-STOP must not start rotation');
+    const stoppedAt = messages.length;
+    await wait(350);
+    check(!pressed(right) && !messages.slice(stoppedAt).some(m =>
+      (m.type === 'drive' && (m.turn || m.throttle)) || (m.type === 'pole' && m.action !== 'stop')
+    ), 'Motion resumed after E-STOP');
+
+    return 'Driver controls passed';
+  } finally {
+    get('btn-estop').click();
+    WebSocket.prototype.send = send;
+  }
+})();
