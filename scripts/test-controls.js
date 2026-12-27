@@ -100,6 +100,15 @@
     await wait(350);
     check(!pressed(left) && drive().turn === 0 && pole() === 'stop', 'Motion resumed after blur');
 
+    if (!get('congress').hidden) {
+      left.click();
+      tap(up);
+      tap(up);
+      check(pressed(left) && pole() === 'up', 'Expected motion before editing a message');
+      get('display-text').focus();
+      check(!pressed(left) && drive().turn === 0 && pole() === 'stop', 'Typing must stop motion');
+    }
+
     left.click();
     tap(up);
     tap(up);
@@ -116,6 +125,28 @@
       tap(button);
       check(pole() === dir, 'Double-tap must keep moving ' + dir);
       await until(() => height() === limit && pole() === 'stop', 'Failed to stop at ' + limit);
+    }
+
+    // A different driver moves away from the limit between two height reports.
+    const { signalingURL } = await import('/js/signaling.js');
+    const other = new WebSocket(signalingURL());
+    try {
+      await until(() => other.readyState === WebSocket.OPEN, 'Could not open a second connection');
+      other.send(JSON.stringify({
+        type: 'join', v: 1, code: get('in-code').value, clientKey: 'pole-test', wantControl: false,
+      }));
+      other.send(JSON.stringify({ type: 'takeControl' }));
+      await until(() => down.disabled, 'The second driver could not take control');
+      other.send(JSON.stringify({ type: 'pole', action: 'up' }));
+      await wait(160);
+      get('btn-control').click();
+      await until(() => !down.disabled, 'Could not retake control');
+      tap(down);
+      tap(down);
+      check(pole() === 'down', 'A stale height prevented travel after takeover');
+      await until(() => pole() === 'stop' && height() === '0%', 'Takeover stopped short');
+    } finally {
+      other.close();
     }
 
     // Reverse before the next height report. The last reported 0% may already be stale.

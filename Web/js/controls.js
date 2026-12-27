@@ -463,6 +463,10 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   function setGate(next) {
     const before = canDrive();
+    // The previous driver may have moved either way since the last height report.
+    if (next.driver && next.connected && !(gate.driver && gate.connected)) {
+      lastPoleStop.up = lastPoleStop.down = performance.now();
+    }
     gate = { ...gate, ...next };
     const after = canDrive();
     const ctlEnabled = gate.connected && gate.driver && gate.robot;
