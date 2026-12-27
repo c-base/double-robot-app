@@ -180,6 +180,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     stall.rearm();
     requestWakeLock();
+    refreshJoinMode();
   }
 });
 
@@ -229,10 +230,10 @@ function handleMessage(m) {
     case 'welcome': {
       const congressMode = m.status?.session?.congressMode === true;
       const audioEnabled = !congressMode || m.status.session.audioEnabled === true;
-      // If Connect beat /mode, no checkbox was available to override the normal call default.
-      if (!congressMode && state.congressMode === null) els.inSendMic.checked = state.canCapture;
       if (!audioEnabled) stopMicrophone();
       if (congressMode) {
+        // A newly enabled Congress microphone requires a visible choice before capture.
+        if (!state.audioEnabled) els.inSendMic.checked = false;
         stopCamera({ reconnecting: true });
         els.inSendCam.checked = false;
       }
@@ -385,6 +386,7 @@ function promptForCode() {
       : 'This robot needs an access code. It is shown on the robot\'s screen.',
   });
   if (!already) queueMicrotask(() => { els.inCode.focus(); els.inCode.select(); });
+  refreshJoinMode();
 }
 
 // Close 4003: the same clientKey joined from another tab or window. Don't fight it; wait for
@@ -545,6 +547,32 @@ async function toggleLocal(kind) {
 
 // ---------- Connect ----------
 
+// Until the socket joins, /mode is the only way to learn about changes on the iPad.
+let joinModeTimer;
+let fetchingMode = false;
+async function refreshJoinMode() {
+  clearTimeout(joinModeTimer);
+  if (!state.showConnect || document.hidden || fetchingMode) return;
+  fetchingMode = true;
+  try {
+    const response = await fetch('/mode', { signal: AbortSignal.timeout?.(5000) });
+    const mode = await response.text();
+    if (!state.showConnect || !['congress', 'normal'].includes(mode)) return;
+    const congressMode = mode === 'congress';
+    const audioEnabled = !congressMode || response.headers.get('X-Audio-Enabled') === 'true';
+    if (state.congressMode === congressMode && state.audioEnabled === audioEnabled) return;
+    // Keep the user's choices across refreshes. Only preselect the camera on initial load.
+    if (state.congressMode === null) els.inSendCam.checked = !congressMode && state.canCapture;
+    if (congressMode) els.inSendCam.checked = false;
+    update({ congressMode, audioEnabled });
+  } catch {
+    // The welcome message still enforces the current settings before any capture.
+  } finally {
+    fetchingMode = false;
+    if (state.showConnect && !document.hidden) joinModeTimer = setTimeout(refreshJoinMode, 3000);
+  }
+}
+
 async function onConnect(e) {
   e.preventDefault();
   if (state.connectBusy) return;
@@ -586,10 +614,7 @@ async function requestWakeLock() {
 function wire() {
   els.inName.value = state.name;
   els.inCode.value = state.code;
-  if (!canCaptureMedia()) {
-    els.inSendCam.checked = false;
-    els.inSendMic.checked = false;
-  }
+  els.inSendMic.checked = state.canCapture;
   els.form.addEventListener('submit', (e) => {
     onConnect(e).catch((err) => {
       console.error('[main] connect failed', err);
@@ -697,14 +722,7 @@ window.addEventListener('unhandledrejection', (e) => {
 
 guardClientKey();
 wire();
-fetch('/mode').then(async (r) => {
-  const mode = await r.text();
-  if (!state.showConnect || state.joinedOnce || !['congress', 'normal'].includes(mode)) return;
-  const audioEnabled = mode === 'normal' || r.headers.get('X-Audio-Enabled') === 'true';
-  els.inSendCam.checked = mode === 'normal' && state.canCapture;
-  els.inSendMic.checked = audioEnabled && state.canCapture;
-  update({ congressMode: mode === 'congress', audioEnabled });
-}).catch(() => { /* Keep capture unchecked until we know the mode. */ });
+refreshJoinMode();
 update({});
 
 // For debugging from the console.

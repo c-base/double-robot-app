@@ -357,7 +357,8 @@ export function createUI(els) {
         link(certURL(), 'install the robot\'s certificate'),
         text(' and trust it on iOS under Settings › General › About › Certificate Trust Settings, or open '),
         link(plain, plain),
-        text(s.congressMode ? ' to drive.' : ' to watch and drive without sending your camera.'),
+        text(!s.congressMode ? ' to watch and drive without sending your camera.'
+          : s.audioEnabled ? ' to listen and drive.' : ' to drive.'),
       );
     } else if (s.insecureReason && s.joinedOnce) {
       els.banner.hidden = false;
@@ -432,7 +433,8 @@ export function createUI(els) {
       els.connectInsecure.replaceChildren(
         text(s.audioEnabled ? "This page is insecure. You can't share your camera or microphone. "
           : "This page is insecure. You can't share your camera. "),
-        text(s.congressMode ? 'You can still drive and post messages. ' : 'You can still watch, listen and drive. '),
+        text(!s.congressMode ? 'You can still watch, listen and drive. '
+          : s.audioEnabled ? 'You can still listen, drive and post messages. ' : 'You can still drive and post messages. '),
         ...secureLinks(s.code, s.audioEnabled),
       );
     }
