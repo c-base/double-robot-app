@@ -107,10 +107,10 @@ const link = (href, text) => Object.assign(document.createElement('a'), { href, 
 const text = (t) => document.createTextNode(t);
 
 /** "Open https://host:8443/ … or install the certificate": shared by the overlay and the banner. */
-function secureLinks(code) {
+function secureLinks(code, audioEnabled) {
   const url = httpsURL(code);
   return [
-    text('To share your camera or microphone, open '),
+    text(audioEnabled ? 'To share your camera or microphone, open ' : 'To share your camera, open '),
     link(url, url.split('#')[0]),
     text(' and accept the certificate warning. If that page won\'t connect on iOS, '),
     link(certURL(), 'install the robot\'s certificate'),
@@ -239,19 +239,20 @@ export function createUI(els) {
 
     els.btnMic.setAttribute('aria-pressed', String(micOn));
     els.btnMic.setAttribute('aria-label', micOn ? 'Mute microphone' : 'Unmute microphone');
-    els.btnMic.hidden = !canCapture;   // insecure page: nothing to send
+    els.btnMic.hidden = !canCapture || !s.audioEnabled;
     setIcon(els.btnMic, micOn ? 'i-mic' : 'i-mic-off');
 
     els.btnCam.setAttribute('aria-pressed', String(camOn));
     els.btnCam.setAttribute('aria-label', camOn ? 'Turn camera off' : 'Turn camera on');
     els.btnCam.hidden = !canCapture || s.congressMode;
-    els.btnMic.disabled = s.acquiring && audio?.readyState !== 'live';
+    els.btnMic.disabled = els.btnMic.hidden || (s.acquiring && audio?.readyState !== 'live');
     els.btnCam.disabled = els.shareCamera.disabled = s.acquiring && video?.readyState !== 'live';
     els.shareCamera.hidden = !canCapture;
     els.shareCamera.textContent = camOn ? 'Return to text' : 'Use my camera';
     setIcon(els.btnCam, camOn ? 'i-cam' : 'i-cam-off');
 
     const soundOn = !s.remoteMuted;
+    els.btnSound.hidden = els.btnSound.disabled = !s.audioEnabled;
     els.btnSound.setAttribute('aria-pressed', String(soundOn));
     els.btnSound.setAttribute('aria-label', soundOn ? 'Mute robot sound' : 'Unmute robot sound');
     els.btnSound.classList.toggle('attention', !!s.autoplayMuted);
@@ -338,7 +339,8 @@ export function createUI(els) {
     els.videoMsgTitle.textContent = title;
     els.videoMsgDetail.textContent = detail;
     els.videoMsgDetail.hidden = !detail;
-    els.tapToPlay.hidden = !s.needsTapToPlay;
+    els.tapToPlay.disabled = !s.audioEnabled;
+    els.tapToPlay.hidden = !s.needsTapToPlay || els.tapToPlay.disabled;
     els.stall.hidden = s.congressMode || !s.videoStalled;
   }
 
@@ -355,12 +357,12 @@ export function createUI(els) {
         link(certURL(), 'install the robot\'s certificate'),
         text(' and trust it on iOS under Settings › General › About › Certificate Trust Settings, or open '),
         link(plain, plain),
-        text(s.congressMode ? ' to listen and drive.' : ' to watch and drive without sending your camera.'),
+        text(s.congressMode ? ' to drive.' : ' to watch and drive without sending your camera.'),
       );
     } else if (s.insecureReason && s.joinedOnce) {
       els.banner.hidden = false;
       els.banner.replaceChildren(text(`${s.insecureReason} `));
-      if (!window.isSecureContext) els.banner.append(...secureLinks(s.code));
+      if (!window.isSecureContext) els.banner.append(...secureLinks(s.code, s.audioEnabled));
     } else {
       els.banner.hidden = true;
     }
@@ -412,6 +414,7 @@ export function createUI(els) {
 
   function renderOverlay(s) {
     els.overlay.hidden = !s.showConnect;
+    els.inSendMic.closest('label').hidden = els.inSendMic.disabled = !s.audioEnabled;
     if (!s.showConnect) return;
     els.inSendCam.closest('label').hidden = s.congressMode !== false;
     $('connect-title').textContent = s.congressMode ? '40C3 · double robot' : 'double robot';
@@ -423,14 +426,15 @@ export function createUI(els) {
     els.connectError.hidden = !s.connectError;
     els.connectError.textContent = s.connectError ?? '';
     const insecure = !window.isSecureContext;
+    els.inSendCam.closest('fieldset').hidden = insecure || !s.audioEnabled;
     els.connectInsecure.hidden = !insecure;
     if (insecure) {
       els.connectInsecure.replaceChildren(
-        text("This page is insecure. You can't share your camera or microphone. "),
-        text(s.congressMode ? 'You can still listen and drive. ' : 'You can still watch, listen and drive. '),
-        ...secureLinks(s.code),
+        text(s.audioEnabled ? "This page is insecure. You can't share your camera or microphone. "
+          : "This page is insecure. You can't share your camera. "),
+        text(s.congressMode ? 'You can still drive and post messages. ' : 'You can still watch, listen and drive. '),
+        ...secureLinks(s.code, s.audioEnabled),
       );
-      els.inSendCam.closest('fieldset').hidden = true;
     }
   }
 

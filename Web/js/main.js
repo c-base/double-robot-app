@@ -83,6 +83,7 @@ const state = {
   rtt: null,
   // media
   congressMode: null, // Hide the camera choice until the iPad reports its mode.
+  audioEnabled: false,
   acquiring: null,
   media: 'idle',           // see RtcSession
   mediaDetail: '',
@@ -227,6 +228,8 @@ function handleMessage(m) {
   switch (m.type) {
     case 'welcome': {
       const congressMode = m.status?.session?.congressMode === true;
+      const audioEnabled = !congressMode || m.status.session.audioEnabled === true;
+      if (!audioEnabled) stopMicrophone();
       if (congressMode) {
         stopCamera({ reconnecting: true });
         els.inSendCam.checked = false;
@@ -242,9 +245,10 @@ function handleMessage(m) {
       update({
         conn: 'joined',
         congressMode,
+        audioEnabled,
         acquiring: null,
         insecureReason: state.acquiring
-          ? 'Reconnected during a permission request. Select the camera or microphone again to retry.'
+          ? 'Reconnected during a permission request. Select the device again to retry.'
           : state.insecureReason,
         retryInMs: 0,
         failedAttempts: 0,
@@ -284,9 +288,17 @@ function handleMessage(m) {
     case 'role':
       handleRole(m);
       break;
-    case 'status':
+    case 'status': {
+      const audioEnabled = !state.congressMode || m.session?.audioEnabled === true;
       update({ status: m, driverId: m.session?.driverId ?? null });
+      if (audioEnabled !== state.audioEnabled) {
+        if (!audioEnabled) stopMicrophone();
+        update({ audioEnabled });
+        // Keep the driver's turn and camera. Restoring audio never opens a microphone automatically.
+        rtc.start(state.localStream, audioEnabled).catch(console.error);
+      }
       break;
+    }
     case 'estop':
       handleEStop(m);
       break;
@@ -408,17 +420,32 @@ function describeMediaError(err) {
   }
 }
 
-// Only welcome authorizes the initial camera request. The mode on the join page can be stale.
+// Only welcome authorizes initial capture. The mode on the join page can be stale.
 let requestMediaOnJoin = false;
+let microphoneRequest = 0;
+function stopMicrophone() {
+  microphoneRequest++;
+  els.inSendMic.checked = false;
+  const stream = state.localStream;
+  if (stream?.getAudioTracks().length) {
+    stream.getAudioTracks().forEach((track) => track.stop());
+    setLocalStream(new MediaStream(stream.getVideoTracks()));
+  }
+  if (state.acquiring === 'audio') update({ acquiring: null });
+  update({ insecureReason: null, needsTapToPlay: false, autoplayMuted: false });
+}
+
 async function startMedia() {
   const { clientId, congressMode } = state;
   const request = requestMediaOnJoin;
   requestMediaOnJoin = false;
   if (request && !state.localStream && canCaptureMedia()) {
     const video = !congressMode && els.inSendCam.checked;
-    const audio = els.inSendMic.checked;
+    const audio = state.audioEnabled && els.inSendMic.checked;
+    const micRequest = microphoneRequest;
     update({ acquiring: video ? 'video' : audio ? 'audio' : null });
-    const isCurrent = () => state.conn === 'joined' && state.clientId === clientId && state.congressMode === congressMode;
+    const isCurrent = () => state.conn === 'joined' && state.clientId === clientId &&
+      state.congressMode === congressMode && (!audio || micRequest === microphoneRequest);
     const { stream, error } = await acquireLocalMedia({ video, audio }, isCurrent);
     if (!isCurrent()) {
       stream?.getTracks().forEach((t) => t.stop());
@@ -439,7 +466,7 @@ async function startMedia() {
   if (!canCaptureMedia()) {
     update({ insecureReason: congressMode ? null : 'Your camera and microphone are unavailable.' });
   }
-  await rtc.start(state.localStream);
+  await rtc.start(state.localStream, state.audioEnabled);
 }
 
 // Discard a pending permission result if the driver returned to text or lost control.
@@ -465,6 +492,7 @@ function returnToText() {
 
 /** Toggles a local track; if we don't have one yet, asks for it and renegotiates. */
 async function toggleLocal(kind) {
+  if (kind === 'audio' && !state.audioEnabled) return;
   const clientId = state.clientId;
   if (kind === 'video' && state.congressMode) {
     if (state.role !== 'driver') return;
@@ -482,9 +510,10 @@ async function toggleLocal(kind) {
   }
   if (state.acquiring || state.conn !== 'joined' || !canCaptureMedia()) return;
   update({ acquiring: kind });
-  const request = cameraRequest;
+  const request = kind === 'video' ? cameraRequest : microphoneRequest;
   const { stream: got, error } = await acquireLocalMedia({ video: kind === 'video', audio: kind === 'audio' });
-  if (clientId !== state.clientId || state.conn !== 'joined') {
+  if (clientId !== state.clientId || state.conn !== 'joined' ||
+      (kind === 'audio' && request !== microphoneRequest)) {
     got?.getTracks().forEach((t) => t.stop());
     return;
   }
@@ -666,11 +695,14 @@ window.addEventListener('unhandledrejection', (e) => {
 
 guardClientKey();
 wire();
-fetch('/mode').then((r) => r.text()).then((mode) => {
+fetch('/mode').then(async (r) => {
+  const mode = await r.text();
   if (!state.showConnect || state.joinedOnce || !['congress', 'normal'].includes(mode)) return;
+  const audioEnabled = mode === 'normal' || r.headers.get('X-Audio-Enabled') === 'true';
   els.inSendCam.checked = mode === 'normal' && state.canCapture;
-  update({ congressMode: mode === 'congress' });
-}).catch(() => { /* Keep the camera unchecked until we know the mode. */ });
+  els.inSendMic.checked = audioEnabled && state.canCapture;
+  update({ congressMode: mode === 'congress', audioEnabled });
+}).catch(() => { /* Keep capture unchecked until we know the mode. */ });
 update({});
 
 // For debugging from the console.

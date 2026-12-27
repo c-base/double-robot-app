@@ -88,9 +88,9 @@
       <p id="drive-hint" class="drive-hint" role="status" hidden></p>
       <div class="toolbar" role="toolbar" aria-label="Session">
         <button id="btn-control" class="pill-btn" type="button" hidden>Take control</button>
-        <button id="btn-mic" class="icon-btn" type="button" aria-pressed="true" aria-label="Microphone"><svg><use href="#i-mic"/></svg></button>
+        <button id="btn-mic" class="icon-btn" type="button" hidden disabled aria-pressed="false" aria-label="Microphone"><svg><use href="#i-mic"/></svg></button>
         <button id="btn-cam" class="icon-btn" type="button" aria-pressed="true" aria-label="Camera"><svg><use href="#i-cam"/></svg></button>
-        <button id="btn-sound" class="icon-btn" type="button" aria-pressed="true" aria-label="Robot sound"><svg><use href="#i-vol"/></svg></button>
+        <button id="btn-sound" class="icon-btn" type="button" hidden disabled aria-pressed="true" aria-label="Robot sound"><svg><use href="#i-vol"/></svg></button>
         <button id="btn-boost" class="icon-btn" type="button" aria-pressed="false" aria-label="Boost speed (or hold Shift)" title="Boost (hold Shift)"><svg><use href="#i-gauge"/></svg></button>
         <button id="btn-fullscreen" class="icon-btn" type="button" aria-label="Full screen"><svg><use href="#i-expand"/></svg></button>
       </div>
@@ -139,7 +139,7 @@
         <fieldset class="checks">
           <legend class="visually-hidden">Send to the robot</legend>
           <label hidden><input id="in-send-cam" type="checkbox"> Send my camera</label>
-          <label><input id="in-send-mic" type="checkbox" checked> Send my microphone</label>
+          <label hidden><input id="in-send-mic" type="checkbox" disabled> Send my microphone</label>
         </fieldset>
         <button id="btn-connect" class="primary" type="submit">Connect</button>
         <p class="hint"><b>WASD / arrows</b> drive · <b>Shift</b> boost · <b>Space</b> stop<br>

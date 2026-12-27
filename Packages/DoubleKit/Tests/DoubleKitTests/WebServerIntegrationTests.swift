@@ -35,11 +35,16 @@ import Testing
         let (server, port, _) = try await startServer()
         defer { Task { await server.stop() } }
         let url = URL(string: "http://127.0.0.1:\(port)/mode")!
-        let (normal, _) = try await URLSession.shared.data(from: url)
+        let (normal, normalResponse) = try await URLSession.shared.data(from: url)
         #expect(String(decoding: normal, as: UTF8.self) == "normal")
+        #expect((normalResponse as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Audio-Enabled") == "true")
         await server.hub.updateConfig(HubConfig(congressMode: true))
-        let (congress, _) = try await URLSession.shared.data(from: url)
+        let (congress, silentResponse) = try await URLSession.shared.data(from: url)
         #expect(String(decoding: congress, as: UTF8.self) == "congress")
+        #expect((silentResponse as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Audio-Enabled") == "false")
+        await server.hub.updateConfig(HubConfig(congressMode: true, congressAudio: true))
+        let (_, audioResponse) = try await URLSession.shared.data(from: url)
+        #expect((audioResponse as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Audio-Enabled") == "true")
     }
 
     @Test func servesStaticFilesHealthAndCert() async throws {

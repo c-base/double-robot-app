@@ -1,5 +1,5 @@
 // Run in the browser console on the simulator's fresh Congress join page with the code filled in.
-// Synthetic tracks keep the computer's camera and microphone off.
+// Run once per two-way audio setting. Synthetic tracks keep the computer's camera and microphone off.
 (async () => {
   const get = (id) => document.getElementById(id);
   const check = (condition, message) => { if (!condition) throw new Error(message); };
@@ -29,7 +29,12 @@
   const secondMic = audio.createMediaStreamDestination().stream.getAudioTracks()[0];
   const remote = get('remote-video').srcObject;
   const local = () => get('self-view').srcObject;
+  const audioEnabled = window.__double.state.audioEnabled;
+  check(get('in-send-mic').closest('label').hidden === !audioEnabled &&
+    get('in-send-mic').disabled === !audioEnabled, 'Wrong microphone choice on join page');
   let requestedVideo = false;
+  let requestedAudio = false;
+  let offeredAudio = false;
   const addTransceiver = RTCPeerConnection.prototype.addTransceiver;
   let outgoing;
   let microphone;
@@ -37,26 +42,64 @@
     RTCPeerConnection.prototype.addTransceiver = function (track, init) {
       const transceiver = addTransceiver.call(this, track, init);
       if (track === camera) outgoing = transceiver;
+      if (track === 'audio' || track.kind === 'audio') offeredAudio = true;
       if (track === mic) microphone = transceiver;
       return transceiver;
     };
-    media.getUserMedia = async ({ video }) => {
+    media.getUserMedia = async ({ video, audio }) => {
+      requestedAudio ||= !!audio;
       requestedVideo ||= !!video;
       return new MediaStream([video ? camera : mic]);
     };
     get('in-send-mic').checked = true;
     get('connect-form').requestSubmit();
-    await waitFor(() => remote.getAudioTracks().length, 'No robot audio track');
+    await waitFor(() => window.__double.state.conn === 'joined', 'Could not join');
+    check(window.__double.state.status.session.audioEnabled === audioEnabled, 'Audio policy changed on join');
+    for (const id of ['btn-mic', 'btn-sound']) {
+      check(get(id).hidden === !audioEnabled && get(id).disabled === !audioEnabled, 'Wrong state for ' + id);
+    }
+    if (audioEnabled) await waitFor(() => remote.getAudioTracks().length, 'No robot audio track');
+    else {
+      get('btn-mic').click();
+      check(!requestedAudio && !offeredAudio && get('tap-to-play').hidden, 'Audio active on silent join');
+    }
     check(!requestedVideo && !remote.getVideoTracks().length, 'Unexpected video on join');
     get('share-camera').click();
     await waitFor(() => local()?.getVideoTracks()[0] === camera, 'Driver camera did not start');
-    await waitFor(() => remote.getAudioTracks().length, 'No audio after camera opt-in');
+    if (audioEnabled) await waitFor(() => remote.getAudioTracks().length, 'No audio after camera opt-in');
     await waitFor(async () => {
       if (outgoing?.currentDirection !== 'sendonly') return false;
       const stats = await outgoing.sender.getStats();
       return [...stats.values()].some((s) => s.type === 'outbound-rtp' && s.framesSent > 0);
     }, 'Driver video did not reach the outgoing stream');
     check(!remote.getVideoTracks().length, 'Robot sent video');
+    if (!audioEnabled) {
+      check(!requestedAudio && !offeredAudio && !remote.getAudioTracks().length, 'Camera enabled audio');
+      get('share-camera').click();
+      await waitFor(() => camera.readyState === 'ended' && window.__double.state.media === 'idle' &&
+        window.__double.state.status.session.mediaPeers === 0, 'Camera peer did not close');
+
+      // Even an older browser explicitly offering two-way audio must get an inactive answer.
+      const legacy = new RTCPeerConnection();
+      try {
+        const tr = legacy.addTransceiver(mic, { direction: 'sendrecv' });
+        await legacy.setLocalDescription(await legacy.createOffer());
+        const { sig, rtc } = window.__double;
+        const handleAnswer = rtc.handleAnswer;
+        try {
+          rtc.handleAnswer = (sdp) => legacy.setRemoteDescription({ type: 'answer', sdp });
+          sig.send({ type: 'offer', sdp: legacy.localDescription.sdp });
+          await waitFor(() => tr.currentDirection, 'No answer to legacy audio offer');
+          check(tr.currentDirection === 'inactive', 'Robot accepted audio while disabled');
+        } finally {
+          rtc.handleAnswer = handleAnswer;
+          sig.send({ type: 'stopMedia' });
+        }
+      } finally {
+        legacy.close();
+      }
+      return 'Congress audio disabled and camera-only checks passed';
+    }
     const send = WebSocket.prototype.send;
     const createOffer = RTCPeerConnection.prototype.createOffer;
     let revoked = false;

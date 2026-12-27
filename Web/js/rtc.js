@@ -69,6 +69,7 @@ export class RtcSession {
   #canSignal;
   #iceServers = [];
   #congressMode = false;
+  #audioEnabled = false;
   #localStream = null;
   #pc = null;
   #gen = 0;
@@ -106,9 +107,17 @@ export class RtcSession {
   }
 
   /** Builds a fresh peer connection and sends an offer. Safe to call repeatedly. */
-  async start(localStream) {
+  async start(localStream, audioEnabled = this.#audioEnabled) {
+    this.#audioEnabled = audioEnabled;
     this.#localStream = localStream ?? null;
+    const hadPeer = !!this.#pc;
     this.close();
+    if (!audioEnabled && !localStream?.getVideoTracks().some((t) => t.readyState === 'live')) {
+      // Text-only sessions need no peer. Release a previous camera's slot on the iPad.
+      if (hadPeer) this.#send({ type: 'stopMedia' });
+      this.#state('idle');
+      return;
+    }
     if (typeof RTCPeerConnection !== 'function') {
       this.#state('unavailable', 'This browser has no WebRTC.');
       return;
@@ -133,6 +142,7 @@ export class RtcSession {
     const stream = this.#localStream;
     let shareCamera = false;
     for (const kind of ['video', 'audio']) {
+      if (kind === 'audio' && !audioEnabled) continue;
       const track = stream?.getTracks().find((t) => t.kind === kind && t.readyState === 'live');
       const sendOnly = this.#congressMode && kind === 'video';
       if (sendOnly && !track) continue;

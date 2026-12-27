@@ -529,6 +529,49 @@ import Testing
         await hub.stop()
     }
 
+    @Test func stoppingCameraOnlyMediaReleasesPeerWithoutLeaving() async throws {
+        let media = FakeMedia()
+        let hub = await makeHub(media: media, config: HubConfig(requireCode: false, congressMode: true))
+        let (driver, reader, _) = try await joined(hub, key: "d")
+        let id = try #require(await hub.driverID)
+        driver.receive(#"{"type":"offer","sdp":"camera","shareCamera":true}"#)
+        _ = try await reader.next("answer")
+        #expect(await hub.currentStatus().session.mediaPeers == 1)
+        driver.receive(#"{"type":"stopMedia"}"#)
+        try await eventually { media.calls.left == [id] }
+        #expect(await hub.currentStatus().session.mediaPeers == 0)
+        #expect(await hub.clients().first?.sharesCamera == false)
+        #expect(await hub.driverID == id)
+        await hub.stop()
+    }
+
+    @Test func congressAudioUpdatesCurrentSessionWithoutEndingTheTurn() async throws {
+        var config = HubConfig(requireCode: false, congressMode: true)
+        let hub = await makeHub(config: config)
+        let (driver, reader, welcome) = try await joined(hub, key: "d")
+        let status = try #require(welcome["status"] as? JSONObject)
+        let session = try #require(status["session"] as? JSONObject)
+        #expect(session["audioEnabled"] as? Bool == false)
+        let id = await hub.driverID
+        driver.receive(#"{"type":"displayText","text":"Hello"}"#)
+        try await eventually { await hub.clients().first?.displayText == "Hello" }
+
+        for enabled in [true, false] {
+            config.congressAudio = enabled
+            await hub.updateConfig(config)
+            try await eventually {
+                let latest = reader.all("status").last?["session"] as? JSONObject
+                return latest?["audioEnabled"] as? Bool == enabled
+            }
+            #expect(await hub.driverID == id)
+            #expect(await hub.clients().first?.displayText == "Hello")
+        }
+        config.congressMode = false
+        await hub.updateConfig(config)
+        #expect(await hub.currentStatus().session.audioEnabled)
+        await hub.stop()
+    }
+
     @Test func congressModeChangeEndsTheSessionAndRestoresVideoRequirement() async throws {
         let hub = await makeHub(media: FakeMedia(), config: HubConfig(requireCode: false, congressMode: true))
         let (driver, _, _) = try await joined(hub, key: "d")
