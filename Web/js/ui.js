@@ -5,6 +5,13 @@ const $ = (id) => document.getElementById(id);
 
 export function getElements() {
   return {
+    congress: $('congress'),
+    congressStatus: $('congress-status'),
+    messageForm: $('message-form'),
+    displayText: $('display-text'),
+    clearText: $('clear-text'),
+    showText: $('message-form').querySelector('[type=submit]'),
+    shareCamera: $('share-camera'),
     remoteVideo: $('remote-video'),
     selfView: $('self-view'),
     videoMsg: $('video-msg'),
@@ -103,9 +110,9 @@ const text = (t) => document.createTextNode(t);
 function secureLinks(code) {
   const url = httpsURL(code);
   return [
-    text('For two-way video open '),
+    text('To share your camera or microphone, open '),
     link(url, url.split('#')[0]),
-    text(' and accept the certificate warning. If that page won\'t connect (iPhone/iPad), '),
+    text(' and accept the certificate warning. If that page won\'t connect on iOS, '),
     link(certURL(), 'install the robot\'s certificate'),
     text(' and trust it first.'),
   ];
@@ -159,7 +166,7 @@ export function createUI(els) {
       stopped: ['Disconnected', 'bad'],
     };
     let [label, tone] = map[s.conn] ?? ['–', ''];
-    if (s.conn !== 'joined' && s.serverStopped) label = 'Robot app stopped';
+    if (s.conn !== 'joined' && s.serverStopped) label = 'Robot session ended';
     if (s.conn === 'stopped' && s.replaced) label = 'Opened elsewhere';
     chip(els.st.conn, label, tone);
   }
@@ -190,7 +197,7 @@ export function createUI(els) {
     else {
       const label = [known(ipad.battery) && pct(ipad.battery), hot].filter(Boolean).join(' · ');
       chip(els.st.ipad, label || '–', THERMAL_TONE[ipad.thermal] ?? '',
-        `iPad battery ${known(ipad.battery) ? pct(ipad.battery) : 'unknown'}, thermal ${ipad.thermal ?? 'unknown'}`);
+        `Display battery ${known(ipad.battery) ? pct(ipad.battery) : 'unknown'}, thermal ${ipad.thermal ?? 'unknown'}`);
       els.st.ipad.querySelector('.bolt').hidden = !ipad.charging || !known(ipad.battery);
     }
 
@@ -201,7 +208,7 @@ export function createUI(els) {
     }
 
     chip(els.st.clients, session ? String(session.clients) : '–', '',
-      session ? `${session.clients} connected, ${session.mediaPeers} with video` : 'Connected browsers');
+      session ? `${session.clients} connected, ${session.mediaPeers} with media` : 'Connected browsers');
   }
 
   function renderRole(s) {
@@ -210,7 +217,7 @@ export function createUI(els) {
     els.st.role.hidden = !role;
     if (role) {
       els.st.role.dataset.role = role;
-      const who = s.driverId === LOCAL_PAD_ID ? 'iPad' : (s.driverName || 'someone');
+      const who = s.driverId === LOCAL_PAD_ID ? 'Local operator' : (s.driverName || 'someone');
       const otherDriver = role === 'viewer' && s.driverId ? ` · ${who} driving` : '';
       els.st.role.textContent = role === 'driver' ? 'Driver' : `Viewer${otherDriver}`;
     }
@@ -237,7 +244,11 @@ export function createUI(els) {
 
     els.btnCam.setAttribute('aria-pressed', String(camOn));
     els.btnCam.setAttribute('aria-label', camOn ? 'Turn camera off' : 'Turn camera on');
-    els.btnCam.hidden = !canCapture;
+    els.btnCam.hidden = !canCapture || s.congressMode;
+    els.btnMic.disabled = s.acquiring && audio?.readyState !== 'live';
+    els.btnCam.disabled = els.shareCamera.disabled = s.acquiring && video?.readyState !== 'live';
+    els.shareCamera.hidden = !canCapture;
+    els.shareCamera.textContent = camOn ? 'Return to text' : 'Use my camera';
     setIcon(els.btnCam, camOn ? 'i-cam' : 'i-cam-off');
 
     const soundOn = !s.remoteMuted;
@@ -263,10 +274,13 @@ export function createUI(els) {
     if (s.conn === 'stopped' && s.replaced) {
       title = 'Opened elsewhere';
     } else if (s.joinedOnce && s.serverStopped && s.conn !== 'joined') {
-      title = 'Robot app stopped';
-      detail = 'Reconnecting when it\'s open again…';
+      title = 'Robot session ended';
+      detail = 'Reconnecting to the robot…';
     } else if (s.conn === 'joined' || s.conn === 'waiting' || s.conn === 'closed') {
       switch (s.media) {
+        case 'idle':
+          if (s.acquiring) title = 'Waiting for media permission…';
+          break;
         case 'negotiating':
         case 'connecting':
           title = 'Connecting video…';
@@ -298,12 +312,34 @@ export function createUI(els) {
         detail = 'Reconnecting to the robot…';
       }
     }
-    els.videoMsg.hidden = !title;
+    // Keep the focused editor mounted during a retry. Typing must never become driving.
+    const joined = s.conn === 'joined';
+    const congress = s.congressMode && s.joinedOnce;
+    const driver = s.role === 'driver';
+    els.clearText.disabled = els.showText.disabled = !joined || !driver;
+    if (!joined || !driver) els.shareCamera.disabled = true;
+    els.congress.hidden = !congress;
+    // On takeover, keep typing (including Space) inside the cleared field until blur.
+    els.displayText.readOnly = !driver;
+    els.messageForm.hidden = !driver && document.activeElement !== els.displayText;
+    if (congress) {
+      const problem = ['failed', 'unavailable', 'full', 'reconnecting'].includes(s.media);
+      els.congressStatus.textContent = !joined ? 'Reconnecting…'
+        : s.acquiring === 'video' ? 'Waiting for camera permission…'
+        : s.acquiring === 'audio' ? 'Waiting for microphone permission…'
+        : problem ? 'Media unavailable. Controls still work.'
+        : s.role !== 'driver' ? 'Take control to post a message.'
+        : s.localStream?.getVideoTracks().length ? 'Sharing your camera' : 'Drive without video';
+    }
+    els.remoteVideo.hidden = s.congressMode;
+    $('stage').setAttribute('aria-label', s.congressMode ? 'Congress mode' : 'Robot camera');
+    els.tapToPlay.textContent = s.congressMode ? 'Tap for audio' : 'Tap to start video';
+    els.videoMsg.hidden = congress || !title;
     els.videoMsgTitle.textContent = title;
     els.videoMsgDetail.textContent = detail;
     els.videoMsgDetail.hidden = !detail;
     els.tapToPlay.hidden = !s.needsTapToPlay;
-    els.stall.hidden = !s.videoStalled;
+    els.stall.hidden = s.congressMode || !s.videoStalled;
   }
 
   function renderBanner(s) {
@@ -317,9 +353,9 @@ export function createUI(els) {
       els.banner.replaceChildren(
         text('Can\'t reach the robot over the secure connection. If you clicked through a certificate warning, '),
         link(certURL(), 'install the robot\'s certificate'),
-        text(' and trust it (iPhone/iPad: Settings › General › About › Certificate Trust Settings), or open '),
+        text(' and trust it on iOS under Settings › General › About › Certificate Trust Settings, or open '),
         link(plain, plain),
-        text(' to watch and drive without sending your camera.'),
+        text(s.congressMode ? ' to listen and drive.' : ' to watch and drive without sending your camera.'),
       );
     } else if (s.insecureReason && s.joinedOnce) {
       els.banner.hidden = false;
@@ -353,6 +389,8 @@ export function createUI(els) {
       if (!robot.connected) {
         hint = 'Robot offline: driving is unavailable';
         tone = 'bad';
+      } else if (s.keyboardPaused) {
+        hint = 'Keyboard controls paused. Click or press Esc to resume.';
       } else if (s.role === 'driver' && robot.kickstand === 'deployed') {
         hint = 'Parked: press Stand to drive';
       }
@@ -375,6 +413,11 @@ export function createUI(els) {
   function renderOverlay(s) {
     els.overlay.hidden = !s.showConnect;
     if (!s.showConnect) return;
+    els.inSendCam.closest('label').hidden = s.congressMode !== false;
+    $('connect-title').textContent = s.congressMode ? '40C3 · double robot' : 'double robot';
+    $('connect-sub').textContent = s.congressMode
+      ? 'The robot camera is off. You can drive, post a message or share your camera after joining.'
+      : 'If prompted, enter the code shown on the robot display.';
     els.connectBtn.disabled = s.connectBusy;
     els.connectBtn.textContent = s.connectBusy ? 'Connecting…' : 'Connect';
     els.connectError.hidden = !s.connectError;
@@ -383,7 +426,8 @@ export function createUI(els) {
     els.connectInsecure.hidden = !insecure;
     if (insecure) {
       els.connectInsecure.replaceChildren(
-        text('Not secure: your camera and mic can\'t be sent from this page. You can still watch, listen and drive. '),
+        text("This page is insecure. You can't share your camera or microphone. "),
+        text(s.congressMode ? 'You can still listen and drive. ' : 'You can still watch, listen and drive. '),
         ...secureLinks(s.code),
       );
       els.inSendCam.closest('fieldset').hidden = true;
@@ -391,6 +435,7 @@ export function createUI(els) {
   }
 
   function render(s) {
+    document.documentElement.classList.toggle('congress', s.congressMode);
     renderConnection(s);
     renderStatus(s);
     renderRole(s);

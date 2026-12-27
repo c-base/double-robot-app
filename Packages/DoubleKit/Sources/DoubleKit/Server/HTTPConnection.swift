@@ -87,6 +87,9 @@ actor HTTPConnection {
         switch request.path {
         case "/ws":
             try await upgrade(request, leftover: leftover)
+        case "/mode":
+            let mode = await context.hub.config.congressMode ? "congress" : "normal"
+            try await respond(methodAllowed(request) ?? .text(200, mode), head: isHead)
         case "/healthz":
             try await respond(methodAllowed(request) ?? .text(200, "ok\n"), head: isHead)
         case "/cert":

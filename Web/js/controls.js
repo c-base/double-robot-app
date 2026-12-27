@@ -163,6 +163,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     btn.addEventListener('pointerdown', (e) => {
       if (btn.disabled || e.button > 0) return;
       e.preventDefault();
+      btn.focus({ preventScroll: true });
       try { btn.setPointerCapture(e.pointerId); } catch { /* ignore */ }
       startPole(dir, `ptr${e.pointerId}`);
     });
@@ -202,8 +203,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     if (now - lastEStop < 300) return;   // pointerdown + click from the same press
     lastEStop = now;
     send({ type: 'stop' });
-    // `stop` already zeroes drive and pole on the server. Inputs aren't cleared: a held key or
-    // stick must really be released (a cleared key would come back with the next auto-repeat).
+    // The server stops drive and pole. Keep tracking held inputs until the driver releases them.
     lastSentNonZero = false;
     stopPole(undefined, { silent: true });
     latched();
@@ -224,6 +224,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   window.addEventListener('keydown', (e) => {
     if (isTextField(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (gate.keyboardPaused && e.code !== 'Space') return;
     focused = true;
     if (e.key === 'Shift') {
       if (!shiftHeld) { shiftHeld = true; onBoostChange?.(true); }
@@ -237,7 +238,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     const dir = KEYMAP[e.code];
     if (dir) {
       e.preventDefault();
-      if (!keys[dir]) { keys[dir] = true; inputChanged(); }
+      // The first keydown may have been in the message field before focus changed.
+      if (canDrive() && !e.repeat && !keys[dir]) { keys[dir] = true; inputChanged(); }
       return;
     }
     if (e.repeat) return;
@@ -326,9 +328,12 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   els.joystick.addEventListener('pointerdown', (e) => {
     // One finger owns the stick; extra fingers (multi-touch) are ignored.
-    if (joy.pointerId !== null || els.joystick.classList.contains('disabled') || e.button > 0) return;
-    e.preventDefault();
+    if (joy.pointerId !== null || e.button > 0) return;
     focused = true;
+    if (!canDrive()) return;
+    e.preventDefault();
+    // Leave the message field so Space stops motion while the stick is held.
+    els.joystick.focus({ preventScroll: true });
     joy.pointerId = e.pointerId;
     try { els.joystick.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     els.joystick.classList.add('active');

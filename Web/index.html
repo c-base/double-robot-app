@@ -39,6 +39,21 @@
   <div id="app">
     <main id="stage" aria-label="Robot camera">
       <video id="remote-video" playsinline autoplay aria-label="Robot camera"></video>
+      <section id="congress" hidden aria-label="40C3">
+        <div class="congress-head">
+          <img src="40c3.svg" width="92" alt="40C3">
+          <div>Robot camera off<br><span id="congress-status"></span></div>
+        </div>
+        <form id="message-form" autocomplete="off">
+          <label for="display-text">Robot display</label>
+          <input id="display-text" maxlength="100" type="text" enterkeyhint="send">
+          <div class="message-buttons">
+            <button type="submit" class="pill-btn">Show message</button>
+            <button type="button" class="pill-btn secondary" id="clear-text">Clear</button>
+            <button type="button" class="pill-btn secondary" id="share-camera">Use my camera</button>
+          </div>
+        </form>
+      </section>
       <div id="video-msg" class="center-msg" hidden>
         <p id="video-msg-title"></p>
         <p id="video-msg-detail" class="sub"></p>
@@ -54,13 +69,13 @@
 
     <header id="statusbar" aria-label="Status">
       <div class="chips" role="list">
-        <span class="chip" id="st-conn" role="listitem" title="Connection to the robot's iPad"><span class="dot"></span><span class="v">Offline</span></span>
+        <span class="chip" id="st-conn" role="listitem" title="Connection to the robot"><span class="dot"></span><span class="v">Offline</span></span>
         <span class="chip role-badge" id="st-role" role="listitem" hidden></span>
         <span class="chip" id="st-robot" role="listitem" title="Robot base"><svg class="ic"><use href="#i-robot"/></svg><span class="v">–</span></span>
         <span class="chip" id="st-battery" role="listitem" title="Robot battery"><svg class="ic"><use href="#i-battery"/></svg><span class="v">–</span><svg class="ic bolt" hidden><use href="#i-bolt"/></svg></span>
         <span class="chip" id="st-kick" role="listitem" title="Kickstand"><svg class="ic"><use href="#i-stand"/></svg><span class="v">–</span></span>
         <span class="chip" id="st-pole" role="listitem" title="Pole height"><svg class="ic"><use href="#i-pole"/></svg><span class="v">–</span></span>
-        <span class="chip" id="st-ipad" role="listitem" title="iPad battery and temperature"><svg class="ic"><use href="#i-tablet"/></svg><span class="v">–</span><svg class="ic bolt" hidden><use href="#i-bolt"/></svg></span>
+        <span class="chip" id="st-ipad" role="listitem" title="Display battery and temperature"><svg class="ic"><use href="#i-tablet"/></svg><span class="v">–</span><svg class="ic bolt" hidden><use href="#i-bolt"/></svg></span>
         <span class="chip" id="st-rtt" role="listitem" title="Round-trip time to the robot"><svg class="ic"><use href="#i-signal"/></svg><span class="v">–</span></span>
         <span class="chip" id="st-clients" role="listitem" title="Connected browsers"><svg class="ic"><use href="#i-users"/></svg><span class="v">–</span></span>
       </div>
@@ -110,7 +125,7 @@
     <div id="connect-overlay" class="overlay" role="dialog" aria-modal="true" aria-labelledby="connect-title">
       <form id="connect-form" class="card" autocomplete="off">
         <h1 id="connect-title">double robot</h1>
-        <p class="sub" id="connect-sub">Use the code on the iPad if required.</p>
+        <p class="sub" id="connect-sub">If prompted, enter the code shown on the robot display.</p>
         <p class="warn" id="connect-insecure" hidden></p>
         <p class="error" id="connect-error" role="alert" hidden></p>
         <label class="field">
@@ -123,7 +138,7 @@
         </label>
         <fieldset class="checks">
           <legend class="visually-hidden">Send to the robot</legend>
-          <label><input id="in-send-cam" type="checkbox" checked> Send my camera</label>
+          <label hidden><input id="in-send-cam" type="checkbox"> Send my camera</label>
           <label><input id="in-send-mic" type="checkbox" checked> Send my microphone</label>
         </fieldset>
         <button id="btn-connect" class="primary" type="submit">Connect</button>

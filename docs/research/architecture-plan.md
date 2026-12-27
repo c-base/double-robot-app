@@ -284,13 +284,25 @@ Packages/DoubleKit/Tests/DoubleKitTests/{WebSocketCodecTests, HandshakeTests, HT
 
 Every message is a flat JSON object with a `"type"` field. Numbers are JSON numbers. The protocol version `v` appears only in `join`/`welcome`.
 
+**CCC Congress mode**
+
+`GET /mode` returns `normal` or `congress` for the join page. The browser checks
+`welcome.status.session.congressMode` before requesting media. In Congress mode
+the iPad never captures or sends video. Audio still works. Only the driver can
+show a message or opt into sending video. The iPad answers video as inactive
+unless the current driver explicitly sets `shareCamera` on the offer. Changing
+drivers clears the message and revokes video sharing, including queued offers.
+The robot accepts drive and pole commands without video in this mode. Changing modes stops the robot and closes the sessions.
+
 **Client → server**
 
 | type | fields | notes |
 |---|---|---|
 | `join` | `v:1, clientKey:string, name?:string, code?:string, wantControl:bool` | must be the first message; anything else first gets `error bad_message` and the socket closes |
-| `offer` | `sdp:string` | replaces any existing peer connection for this client |
+| `offer` | `sdp:string, shareCamera?:bool` | Replaces the client's peer connection. Congress mode requires `shareCamera: true` for driver video. Normal mode ignores it. |
 | `ice` | `candidate: {candidate:string, sdpMid:string\|null, sdpMLineIndex:number\|null} \| null` | `null` = end of candidates |
+| `returnToText` | | Immediately revoke Congress driver video and show the last posted message, even if WebRTC renegotiation fails. Driver only. |
+| `displayText` | `text:string` | Only the driver in Congress mode can set the message. This also revokes video. The limit is 100 UTF-16 code units. Whitespace collapses to single spaces. Empty text clears the display. |
 | `drive` | `throttle:number[-1,1], turn:number[-1,1]` | forward is +, right is +; 20 Hz while held, one zero on release; driver only |
 | `pole` | `action:"up"\|"down"\|"stop"` | repeat up/down every 200 ms while held; driver only |
 | `kickstand` | `action:"deploy"\|"retract"` | driver only ("Park" / "Stand"); `deploy` stops and latches like `stop` (no `estop` message) |
@@ -306,7 +318,7 @@ Every message is a flat JSON object with a `"type"` field. Numbers are JSON numb
 | `answer` | `sdp:string` |
 | `ice` | same shape as the client's |
 | `role` | `role, driverId:string\|null, driverName?:string, reason:"joined"\|"takeover"\|"released"\|"reclaimed"\|"left"` |
-| `status` | `robot:{connected:bool, battery:number\|null (0–1), charging:bool, fullyCharged:bool, kickstand:"unknown"\|"deployed"\|"retracted"\|"deploying"\|"retracting", poleHeight:number\|null (0–1), firmware?:string, serial?:string}, ipad:{battery:number, charging:bool, thermal:"nominal"\|"fair"\|"serious"\|"critical"}, session:{driverId:string\|null, clients:number, mediaPeers:number}, ts:number` (2 Hz and on change) |
+| `status` | `robot:{connected:bool, battery:number\|null (0–1), charging:bool, fullyCharged:bool, kickstand:"unknown"\|"deployed"\|"retracted"\|"deploying"\|"retracting", poleHeight:number\|null (0–1), firmware?:string, serial?:string}, ipad:{battery:number, charging:bool, thermal:"nominal"\|"fair"\|"serious"\|"critical"}, session:{driverId:string\|null, clients:number, mediaPeers:number, congressMode:bool}, ts:number` (2 Hz and on change) |
 | `pong` | `t:number` |
 | `estop` | `by:string` (client id, or `"local-ipad"` for the iPad), `byName?:string`. Someone sent `stop` (or pressed the iPad's E-STOP). The browser halts all input loops like on blur, shows "E-STOP by X", and drives again only after its input has returned to neutral; it sends one neutral `drive` to re-arm |
 | `error` | `code:"bad_code"\|"bad_message"\|"not_driver"\|"media_full"\|"media_unavailable"\|"robot_disconnected"\|"takeover_disabled"\|"offer_failed", message:string` |

@@ -1,5 +1,6 @@
 import DoubleKit
 import SwiftUI
+@preconcurrency import WebRTC
 
 /// Remote video full screen (or the idle screen), self-preview, HUD, debug pad and settings,
 /// all inside the orientation corrector so the whole UI turns together.
@@ -25,7 +26,9 @@ struct RootView: View {
             actual: model.interfaceOrientation.orientation
         )
         .background(InterfaceOrientationProbe(observer: model.interfaceOrientation))
-        .onChange(of: settingsOpen) { _, open in model.media.previewRequested = open }
+        .onChange(of: settingsOpen && !settings.congressMode) { _, preview in
+            model.media.previewRequested = preview
+        }
         .onChange(of: hudKey, initial: true) { showHUD() }
         .onAppear {
             #if DEBUG
@@ -35,15 +38,26 @@ struct RootView: View {
         }
     }
 
+    // The roster changes before the robot finishes stopping and the media engine catches up.
+    private var presenterVideo: RTCVideoTrack? {
+        if model.settings.congressMode {
+            guard let id = model.media.presenterID,
+                  model.clients.contains(where: { $0.id == id && $0.sharesCamera }) else { return nil }
+        }
+        return model.media.presenterVideo
+    }
+
     @ViewBuilder
     private var stage: some View {
-        if let track = model.media.presenterVideo {
+        if let track = presenterVideo {
             RTCVideoView(track: track, fill: model.settings.videoFill)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) { model.settings.videoFill.toggle() }
                 .onTapGesture { showHUD() }
+        } else if model.settings.congressMode && !model.remoteClients.isEmpty {
+            CongressScreen(model: model)
         } else if !model.remoteClients.isEmpty {
             ConnectedWithoutVideo(model: model)
         } else {
@@ -74,7 +88,7 @@ struct RootView: View {
                         DebugDrivePad(model: model)
                     }
                     Spacer()
-                    if settings.showSelfPreview, model.media.isCapturing, !settingsOpen {
+                    if !settings.congressMode, settings.showSelfPreview, model.media.isCapturing, !settingsOpen {
                         RTCVideoView(track: model.media.localVideo, fill: true, mirrored: settings.mirrorSelfPreview)
                             .frame(width: 150, height: 200)
                             .clipped()
@@ -109,7 +123,7 @@ struct RootView: View {
             String(model.remoteClients.count),
             String(model.robotStatus.connected),
             model.robotStatus.kickstand.rawValue,
-            String(model.media.presenterVideo != nil),
+            String(presenterVideo != nil),
         ]
     }
 
@@ -118,7 +132,7 @@ struct RootView: View {
         hudFade?.cancel()
         hudFade = Task {
             try? await Task.sleep(for: .seconds(6))
-            guard !Task.isCancelled, model.media.presenterVideo != nil else { return }
+            guard !Task.isCancelled, presenterVideo != nil else { return }
             hudVisible = false
         }
     }

@@ -13,6 +13,7 @@ public struct HubConfig: Sendable, Equatable {
     /// Ignore `drive` unless the driver's peer connection is connected. Only applies when the
     /// hub has a `MediaSignaling` (never on the dev server) and never to the local pad.
     public var requireVideoForDriving: Bool
+    public var congressMode: Bool
     /// Sent to browsers in `welcome.iceServers`.
     public var iceServers: [IceServer]
     /// Clients with media beyond this get `error media_full` before the engine is asked.
@@ -27,6 +28,7 @@ public struct HubConfig: Sendable, Equatable {
         requireCode: Bool = true,
         accessCode: String = HubConfig.randomAccessCode(),
         requireVideoForDriving: Bool = true,
+        congressMode: Bool = false,
         iceServers: [IceServer] = [],
         maxMediaPeers: Int = 3,
         serverName: String = DoubleKitInfo.serverName
@@ -37,6 +39,7 @@ public struct HubConfig: Sendable, Equatable {
         self.requireCode = requireCode
         self.accessCode = accessCode
         self.requireVideoForDriving = requireVideoForDriving
+        self.congressMode = congressMode
         self.iceServers = iceServers
         self.maxMediaPeers = maxMediaPeers
         self.serverName = serverName
@@ -111,6 +114,9 @@ public struct HubClient: Sendable, Equatable, Identifiable {
     public var isLocal: Bool
     public var remoteAddress: String?
     public var mediaState: MediaPeerState?
+    public var displayText: String
+    /// The current Congress driver has opted into showing video for this turn.
+    public var sharesCamera: Bool
 }
 
 public struct DriveInput: Sendable, Equatable {

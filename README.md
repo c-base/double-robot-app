@@ -69,13 +69,34 @@ either mode). Settings take effect immediately:
 - Access code on/off and **Regenerate code**, STUN server, robot source (Auto, Simulated,
   Robot), robot diagnostics and the app log.
 
+## CCC Congress mode
+
+Hold the top right corner for two seconds and turn on **CCC Congress mode** under Display.
+The iPad remembers the setting. Changing modes stops the robot and reconnects browsers.
+In normal mode, opening settings starts the camera preview. In Congress mode it stays off.
+
+In Congress mode the robot camera stays off. Audio still works. The driver can type up to
+100 characters in **Robot display** and choose **Show message** or **Clear**.
+Press Enter to send and keep typing. Press Esc to return to keyboard driving.
+On HTTPS, **Use my camera** shares the driver's video. **Return to text**, **Show message**,
+**Clear** and reconnecting all stop the camera. The app clears the message and stops
+sharing video when the driver leaves or gives up control.
+
+The robot accepts motion without either camera, even if **Require video for driving** is on
+in normal mode. Keep the robot in sight or arrange for someone nearby to guide you.
+E-STOP and the drive watchdog still work.
+
+The theme uses the [40C3 style guide](https://events.ccc.de/congress/2026/infos/styleguide/)
+and its CC0 logo. The app bundles [Jersey 10](Web/fonts/jersey-10_License.txt)
+and [Hack](Web/fonts/Hack-License.txt) for offline use.
+
 ## Connecting from a browser
 
 Open `https://<ipad-ip>:8443` (shown on the iPad's idle screen, along with a QR code and the
 access code; the QR code's URL already contains the code). Click **Connect**. The first browser
 to connect drives; others watch and can take over. Drive with W A S D or the arrow keys (Shift
 for full speed), Space stops, R / F move the pole, 1 stands up, 2 parks. You can also drag the
-on-screen joystick. While anyone is connected, the iPad shows the driver's camera full screen
+on-screen joystick. In normal mode, the iPad shows the driver's camera full screen
 and plays their audio. The certificate is self-signed, so the browser warns once per device; click
 through. Each checkout generates its own certificate in `Generated/` (git-ignored).
 

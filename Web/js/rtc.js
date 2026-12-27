@@ -22,7 +22,7 @@ const VIDEO_CONSTRAINTS = {
  * Asks for camera and/or mic. If both fail together, tries each alone, so a busy camera
  * doesn't also cost the microphone. Returns { stream, error } (stream null if nothing worked).
  */
-export async function acquireLocalMedia({ video, audio }) {
+export async function acquireLocalMedia({ video, audio }, isCurrent = () => true) {
   if (!video && !audio) return { stream: null, error: null };
   if (!canCaptureMedia()) return { stream: null, error: new Error('insecure context') };
   const attempts = [];
@@ -31,6 +31,8 @@ export async function acquireLocalMedia({ video, audio }) {
   if (video) attempts.push({ video: VIDEO_CONSTRAINTS });
   let lastError = null;
   for (const constraints of attempts) {
+    // A previous permission prompt may have outlasted the session that requested it.
+    if (!isCurrent()) break;
     try {
       return { stream: await navigator.mediaDevices.getUserMedia(constraints), error: lastError };
     } catch (err) {
@@ -66,6 +68,7 @@ export class RtcSession {
   #onMediaState;
   #canSignal;
   #iceServers = [];
+  #congressMode = false;
   #localStream = null;
   #pc = null;
   #gen = 0;
@@ -95,7 +98,8 @@ export class RtcSession {
   }
 
   /** Call on every `welcome`: new socket, new server-side state. */
-  resetSignaling(iceServers) {
+  resetSignaling(iceServers, congressMode) {
+    this.#congressMode = congressMode;
     this.#iceServers = Array.isArray(iceServers) ? iceServers : [];
     this.#outstandingOffers = 0;
     this.#offerFailures = 0;
@@ -115,7 +119,7 @@ export class RtcSession {
       pc = new RTCPeerConnection({ iceServers: this.#iceServers, bundlePolicy: 'max-bundle' });
     } catch (err) {
       console.error('[rtc] cannot create peer connection', err);
-      this.#state('failed', 'Could not start video.');
+      this.#offerFailed('Could not start the media connection.');
       return;
     }
     this.#pc = pc;
@@ -127,11 +131,14 @@ export class RtcSession {
     this.#state('negotiating');
 
     const stream = this.#localStream;
-    // Video first: the iPad camera is the point of the page.
+    let shareCamera = false;
     for (const kind of ['video', 'audio']) {
       const track = stream?.getTracks().find((t) => t.kind === kind && t.readyState === 'live');
+      const sendOnly = this.#congressMode && kind === 'video';
+      if (sendOnly && !track) continue;
+      if (sendOnly) shareCamera = true;
       const tr = track
-        ? pc.addTransceiver(track, { direction: 'sendrecv', streams: [stream] })
+        ? pc.addTransceiver(track, { direction: sendOnly ? 'sendonly' : 'sendrecv', streams: [stream] })
         : pc.addTransceiver(kind, { direction: 'recvonly' });
       if (kind === 'video') preferH264(tr);
     }
@@ -173,7 +180,9 @@ export class RtcSession {
       if (gen !== this.#gen) return;
       await pc.setLocalDescription(offer);
       if (gen !== this.#gen) return;
-      if (!this.#send({ type: 'offer', sdp: pc.localDescription.sdp })) {
+      const message = { type: 'offer', sdp: pc.localDescription.sdp };
+      if (shareCamera) message.shareCamera = true;
+      if (!this.#send(message)) {
         // Socket is down; the next `welcome` starts over.
         return;
       }
@@ -191,7 +200,18 @@ export class RtcSession {
     } catch (err) {
       if (gen !== this.#gen) return;
       console.error('[rtc] offer failed', err);
-      this.#state('failed', 'Could not create a video offer.');
+      this.#offerFailed('Could not create a media offer.');
+    }
+  }
+
+  // A replacement offer also carries audio. Recover from either end failing to negotiate it.
+  #offerFailed(detail) {
+    this.close();
+    if (this.#offerFailures++ < OFFER_FAILED_MAX_RETRIES) {
+      this.#state('reconnecting', detail + ' Retrying…');
+      this.#scheduleRestart(OFFER_FAILED_RETRY_MS);
+    } else {
+      this.#state('failed', detail);
     }
   }
 
@@ -246,13 +266,7 @@ export class RtcSession {
         this.#scheduleRestart(MEDIA_FULL_RETRY_MS);
         return true;
       case 'offer_failed':
-        this.close();
-        if (this.#offerFailures++ < OFFER_FAILED_MAX_RETRIES) {
-          this.#state('reconnecting', 'The robot could not start video. Retrying…');
-          this.#scheduleRestart(OFFER_FAILED_RETRY_MS);
-        } else {
-          this.#state('failed', 'The robot could not start video.');
-        }
+        this.#offerFailed('The robot could not start the media connection.');
         return true;
       default:
         return false;

@@ -72,7 +72,8 @@ import Testing
             try await eventually { transport.closeCode == HubCloseCode.badCode }
         }
         try await eventually("lockout logged") { logged.withLock { $0 } }
-        // The right code is refused now too.
+        // Switching modes must not let clients bypass the lockout.
+        await hub.updateConfig(HubConfig(requireCode: true, accessCode: "4321", congressMode: true))
         let late = FakeTransport(remoteAddress: "10.0.10.1")
         Task { await hub.serve(late, secure: true) }
         late.receive(joinJSON(key: "late", code: "4321"))
@@ -211,11 +212,11 @@ import Testing
         driver.receive(driveJSON(1, 0))
         try await eventually { await robot.lastDrive.throttle == 0.6 }
 
-        // The app's E-STOP is reported as the iPad.
+        // The local operator has a readable name and a stable client ID.
         await hub.emergencyStop()
         let local = try await driverReader.next("estop")
         #expect(local["by"] as? String == "local-ipad")
-        #expect(local["byName"] as? String == "iPad")
+        #expect(local["byName"] as? String == "Local operator")
         await hub.stop()
     }
 
@@ -443,6 +444,159 @@ import Testing
         await hub.stop()
     }
 
+    @Test func lateHandoffStopCannotRevokeNewDriverVideo() async throws {
+        let media = FakeMedia()
+        let hub = await makeHub(media: media, config: HubConfig(requireCode: false, congressMode: true))
+        let (a, aReader, _) = try await joined(hub, key: "a")
+        let (b, bReader, _) = try await joined(hub, key: "b")
+        a.receive(#"{"type":"offer","sdp":"initial","shareCamera":true}"#)
+        _ = try await aReader.next("answer")
+        #expect(await hub.clients().first?.sharesCamera == true)
+
+        let stops = await robot.stopCount
+        let gate = await robot.pauseNextStop()
+        defer { gate.finish() }
+        b.receive(#"{"type":"takeControl"}"#)
+        try await eventually { await robot.stopCount > stops }
+        // The old video track still exists, but the display must already have hidden it.
+        #expect(media.calls.drivers.count == 1)
+        #expect(await hub.clients().allSatisfy { !$0.sharesCamera })
+        a.receive(#"{"type":"takeControl"}"#)
+        _ = try await aReader.next("role")
+        _ = try await aReader.next("role")
+        #expect(await hub.clients().allSatisfy { !$0.sharesCamera })
+        a.receive(#"{"type":"offer","sdp":"fresh","shareCamera":true}"#)
+        _ = try await aReader.next("answer")
+        #expect(media.calls.cameraOffers == ["initial", "fresh"])
+        #expect(await hub.clients().first?.sharesCamera == true)
+        let current = await hub.driverID
+        #expect(media.calls.drivers == [current, current])
+        gate.finish()
+        b.receive(#"{"type":"ping","t":1}"#)
+        _ = try await bReader.next("pong")
+        #expect(media.calls.drivers == [current, current])
+        a.receive(#"{"type":"displayText","text":"Back to text"}"#)
+        try await eventually { await hub.clients().first?.sharesCamera == false }
+        await hub.stop()
+    }
+
+    @Test func congressVideoRequiresOptInDuringTheSameTurnAsDriver() async throws {
+        let media = FakeMedia()
+        let hub = await makeHub(media: media, config: HubConfig(requireCode: false, congressMode: true))
+        let (driver, reader, _) = try await joined(hub, key: "driver")
+
+        // Hold the queue while this driver gives up control and takes it back.
+        media.setOfferDelay(.milliseconds(500))
+        driver.receive(#"{"type":"offer","sdp":"legacy"}"#)
+        try await eventually { media.calls.offers.count == 1 }
+        driver.receive(#"{"type":"offer","sdp":"old","shareCamera":true}"#)
+        driver.receive(#"{"type":"releaseControl"}"#)
+        driver.receive(#"{"type":"offer","sdp":"viewer","shareCamera":true}"#)
+        driver.receive(#"{"type":"takeControl"}"#)
+        driver.receive(#"{"type":"offer","sdp":"revoked","shareCamera":true}"#)
+        driver.receive(#"{"type":"displayText","text":"Earlier message"}"#)
+        driver.receive(#"{"type":"offer","sdp":"fresh","shareCamera":true}"#)
+        _ = try await reader.next("role")
+        _ = try await reader.next("role")
+        media.setOfferDelay(.zero)
+        for _ in 0..<5 { _ = try await reader.next("answer") }
+        #expect(media.calls.cameraOffers == ["fresh"])
+        #expect(await hub.clients().first?.sharesCamera == true)
+        driver.receive(#"{"type":"returnToText"}"#)
+        driver.receive(#"{"type":"ping","t":1}"#)
+        _ = try await reader.next("pong")
+        #expect(await hub.clients().first?.sharesCamera == false)
+        #expect(await hub.clients().first?.displayText == "Earlier message")
+        await hub.stop()
+    }
+
+    @Test func congressMessageBelongsToCurrentDriver() async throws {
+        let hub = await makeHub(config: HubConfig(requireCode: false, congressMode: true))
+        let (driver, _, _) = try await joined(hub, key: "d")
+        let (viewer, reader, _) = try await joined(hub, key: "v")
+        driver.receive(#"{"type":"displayText","text":" Hi 40C3! "}"#)
+        try await eventually { await hub.clients().first?.displayText == "Hi 40C3!" }
+        viewer.receive(#"{"type":"displayText","text":"ignore me"}"#)
+        #expect(try await reader.next("error")["code"] as? String == "not_driver")
+        #expect(await hub.clients().first?.displayText == "Hi 40C3!")
+        viewer.receive(#"{"type":"takeControl"}"#)
+        _ = try await reader.next("role")
+        #expect(await hub.clients().allSatisfy { $0.displayText.isEmpty })
+        viewer.receive(#"{"type":"displayText","text":"hello"}"#)
+        try await eventually { await hub.clients().last?.displayText == "hello" }
+        viewer.receive(#"{"type":"displayText","text":""}"#)
+        try await eventually { await hub.clients().last?.displayText == "" }
+        await hub.stop()
+    }
+
+    @Test func congressModeChangeEndsTheSessionAndRestoresVideoRequirement() async throws {
+        let hub = await makeHub(media: FakeMedia(), config: HubConfig(requireCode: false, congressMode: true))
+        let (driver, _, _) = try await joined(hub, key: "d")
+        driver.receive(#"{"type":"displayText","text":"Hello"}"#)
+        try await eventually { await hub.clients().first?.displayText == "Hello" }
+        driver.receive(driveJSON(1, 0))
+        try await eventually { await robot.lastDrive.throttle > 0 }
+        await hub.updateConfig(HubConfig(requireCode: false))
+        #expect(await robot.lastDrive.throttle == 0)
+        #expect(await hub.clients().isEmpty)
+        #expect(driver.closeCode == HubCloseCode.serverStopping)
+        let (next, reader, _) = try await joined(hub, key: "d")
+        next.receive(#"{"type":"displayText","text":"Hello"}"#)
+        #expect(try await reader.next("error")["code"] as? String == "bad_message")
+        next.receive(driveJSON(1, 0))
+        for await event in hub.events {
+            if case .driveInput(let input) = event, input.from == (await hub.driverID) {
+                #expect(input.result == .videoRequired)
+                break
+            }
+        }
+        await hub.stop()
+    }
+
+    @Test func switchingBackDuringCongressTeardownKeepsNormalVideoRequirement() async throws {
+        let (resume, gate) = AsyncStream.makeStream(of: Void.self)
+        defer { gate.finish() }
+        let media = FakeMedia { for await _ in resume {} }
+        let normal = HubConfig(requireCode: false)
+        let hub = await makeHub(media: media, config: normal)
+        let (driver, reader, _) = try await joined(hub, key: "d")
+        driver.receive(#"{"type":"offer","sdp":"x"}"#)
+        _ = try await reader.next("answer")
+
+        let enable = Task { await hub.updateConfig(HubConfig(requireCode: false, congressMode: true)) }
+        try await eventually { !media.calls.left.isEmpty }
+        await hub.updateConfig(normal)
+        let early = FakeTransport()
+        early.drop()
+        await hub.serve(early, secure: true)
+        #expect(early.closeCode == HubCloseCode.serverStopping)
+        gate.finish()
+        await enable.value
+
+        let (next, _, _) = try await joined(hub, key: "d")
+        next.receive(driveJSON(1, 0))
+        for await event in hub.events {
+            if case .driveInput(let input) = event {
+                #expect(input.result == .videoRequired)
+                break
+            }
+        }
+        await hub.stop()
+    }
+
+    @Test func congressAllowsMotionWithoutMedia() async throws {
+        let hub = await makeHub(media: FakeMedia(), config: HubConfig(requireCode: false, congressMode: true))
+        let (driver, _, welcome) = try await joined(hub, key: "d")
+        let status = try #require(welcome["status"] as? JSONObject)
+        let session = try #require(status["session"] as? JSONObject)
+        #expect(session["congressMode"] as? Bool == true)
+        driver.receive(driveJSON(1, 0))
+        try await eventually { await robot.lastDrive.throttle == 0.6 }
+        driver.receive(#"{"type":"pole","action":"up"}"#)
+        try await eventually { await robot.poleActions.contains(.up) }
+        await hub.stop()
+    }
+
     @Test func requireVideoForDriving() async throws {
         let media = FakeMedia()
         let hub = await makeHub(media: media, config: HubConfig(requireCode: false, requireVideoForDriving: true))
@@ -481,7 +635,7 @@ import Testing
         await hub.localTakeControl()  // allowed even with takeover off
         let role = try await reader.next("role")
         #expect(role["driverId"] as? String == "local-ipad")
-        #expect(role["driverName"] as? String == "iPad")
+        #expect(role["driverName"] as? String == "Local operator")
         #expect(role["role"] as? String == "viewer")
 
         #expect(await hub.localDrive(throttle: 1, turn: 1) == .accepted)

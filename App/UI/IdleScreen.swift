@@ -10,16 +10,20 @@ struct IdleScreen: View {
         let settings = model.settings
         VStack(spacing: 24) {
             VStack(spacing: 6) {
-                Text("double robot")
-                    .foregroundStyle(ConsoleTheme.orange)
-                    .font(.system(size: 56, weight: .bold, design: .monospaced))
+                if settings.congressMode {
+                    CongressHeading()
+                } else {
+                    Text("double robot")
+                        .foregroundStyle(ConsoleTheme.orange)
+                        .font(.system(size: 56, weight: .bold, design: .monospaced))
+                }
                 Text("Open this address on the same network.")
                     .font(.title3)
                     .foregroundStyle(.white.opacity(0.78))
             }
 
             if model.browserURLs.isEmpty {
-                Label("No network. Connect the iPad to Wi-Fi.", systemImage: "wifi.slash")
+                Label("No network. Connect the robot display to Wi-Fi.", systemImage: "wifi.slash")
                     .font(.title2.bold())
                     .foregroundStyle(.orange)
             } else {
@@ -72,7 +76,7 @@ struct IdleScreen: View {
         .padding(.bottom, settings.showDebugPad ? 180 : 0)
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ConsoleTheme.background)
+        .background(settings.congressMode ? CongressTheme.dark : ConsoleTheme.background)
     }
 }
 
@@ -112,7 +116,7 @@ struct RobotStatusCard: View {
                         .font(.callout)
                         .foregroundStyle(.white.opacity(0.78))
                 }
-                Text("Pair the robot in Settings › Bluetooth (\"Double …\"), then dock the iPad.")
+                Text("Pair the robot in Settings › Bluetooth (\"Double …\"), then dock the display.")
                     .font(.callout)
                     .foregroundStyle(.white.opacity(0.78))
             }

@@ -32,6 +32,13 @@ final class MediaEngine: MediaSignaling {
     private(set) var isCapturing = false
     private(set) var thermalStepDown = false
 
+    var congressMode = false {
+        didSet {
+            localVideo.isEnabled = !congressMode
+            updateCapture()
+        }
+    }
+
     /// Keeps the camera running without peers (settings preview for calibrating the trim).
     var previewRequested = false {
         didSet { updateCapture() }
@@ -102,6 +109,11 @@ final class MediaEngine: MediaSignaling {
     // MARK: MediaSignaling
 
     func handleOffer(client: ClientID, sdp: String) async throws -> String {
+        try await handleOffer(client: client, sdp: sdp, shareCamera: false)
+    }
+
+    func handleOffer(client: ClientID, sdp: String, shareCamera: Bool) async throws -> String {
+        guard active else { throw MediaError.unavailable }
         if let old = peers.removeValue(forKey: client) {
             old.close()
             peerStates[client] = nil
@@ -112,16 +124,19 @@ final class MediaEngine: MediaSignaling {
         }
         logger.info("offer from \(client.rawValue, privacy: .public) (\(sdp.utf8.count) bytes)")
         let session = try makeSession(for: client)
+        if congressMode && (!shareCamera || client != driver) { session.revokeVideo() }
         peers[client] = session
         peerStates[client] = .new
         do {
             try await session.setRemoteOffer(sdp)
             logger.debug("remote description set for \(client.rawValue, privacy: .public)")
             guard peers[client] === session else { throw MediaError.offerFailed("replaced or closed") }
-            session.attach(audio: localAudio, video: localVideo)
+            try session.attach(audio: localAudio, video: congressMode ? nil : localVideo)
             let answer = try await session.answer()
             guard peers[client] === session else { throw MediaError.offerFailed("replaced or closed") }
-            session.applyVideoSenderParameters(maxBitrate: Self.maxBitrate, maxFramerate: Self.maxFramerate)
+            if !congressMode {
+                session.applyVideoSenderParameters(maxBitrate: Self.maxBitrate, maxFramerate: Self.maxFramerate)
+            }
             logger.info("""
                 answered \(client.rawValue, privacy: .public): receives video \(session.receivesVideo), \
                 audio \(session.receivesAudio)
@@ -153,6 +168,11 @@ final class MediaEngine: MediaSignaling {
     }
 
     func driverDidChange(_ driver: ClientID?) async {
+        // A rapid handoff can return control to the same client before the hub notifies us.
+        // Its previous video still belongs to the old turn.
+        if congressMode, let previous = self.driver {
+            peers[previous]?.revokeVideo()
+        }
         self.driver = driver
         updatePresenter()
     }
@@ -216,14 +236,15 @@ final class MediaEngine: MediaSignaling {
             }
         for session in peers.values { session.setAudioEnabled(session === presenter) }
         if presenterID != presenter?.client { presenterID = presenter?.client }
-        let video = presenter.flatMap { $0.receivesVideo ? $0.remoteVideo : nil }
+        let showVideo = !congressMode || presenter?.client == driver
+        let video = showVideo && presenter?.receivesVideo == true ? presenter?.remoteVideo : nil
         if presenterVideo !== video { presenterVideo = video }
     }
 
     // MARK: Capture
 
     private func updateCapture() {
-        let want = active && (!peers.isEmpty || previewRequested)
+        let want = active && !congressMode && (!peers.isEmpty || previewRequested)
         guard want != isCapturing else { return }
         isCapturing = want
         if want { capturer.start() } else { capturer.stop() }

@@ -18,7 +18,7 @@ actor FakeRobot: RobotController {
     }
 
     func start() {}
-    func shutdown() { stop() }
+    func shutdown() async { await stop() }
 
     func drive(throttle: Double, turn: Double) {
         lastDrive = (throttle, turn)
@@ -29,9 +29,21 @@ actor FakeRobot: RobotController {
     func deployKickstand() { kickstandCalls.append(.deploy) }
     func retractKickstand() { kickstandCalls.append(.retract) }
 
-    func stop() {
+    private var stopGate: AsyncStream<Void>?
+
+    func pauseNextStop() -> AsyncStream<Void>.Continuation {
+        let (stream, gate) = AsyncStream.makeStream(of: Void.self)
+        stopGate = stream
+        return gate
+    }
+
+    func stop() async {
         stopCount += 1
         lastDrive = (0, 0)
+        if let gate = stopGate {
+            stopGate = nil
+            for await _ in gate {}
+        }
     }
 
     func requestStatus() { setStatus(status) }
@@ -154,6 +166,7 @@ final class ClientReader: @unchecked Sendable {
 final class FakeMedia: MediaSignaling, @unchecked Sendable {
     struct Calls {
         var offers: [ClientID] = []
+        var cameraOffers: [String] = []
         var candidates: [(ClientID, IceCandidate?)] = []
         var left: [ClientID] = []
         var drivers: [ClientID?] = []
@@ -167,7 +180,10 @@ final class FakeMedia: MediaSignaling, @unchecked Sendable {
     private let failure = OSAllocatedUnfairLock<MediaError?>(initialState: nil)
     private let offerDelay = OSAllocatedUnfairLock<Duration>(initialState: .zero)
 
-    init() {
+    private let onLeave: @Sendable () async -> Void
+
+    init(onLeave: @escaping @Sendable () async -> Void = {}) {
+        self.onLeave = onLeave
         (events, sink) = AsyncStream.makeStream(of: MediaEvent.self)
     }
 
@@ -179,6 +195,11 @@ final class FakeMedia: MediaSignaling, @unchecked Sendable {
     func setOfferDelay(_ delay: Duration) { offerDelay.withLock { $0 = delay } }
 
     func emit(_ event: MediaEvent) { sink.yield(event) }
+
+    func handleOffer(client: ClientID, sdp: String, shareCamera: Bool) async throws -> String {
+        if shareCamera { state.withLock { $0.cameraOffers.append(sdp) } }
+        return try await handleOffer(client: client, sdp: sdp)
+    }
 
     func handleOffer(client: ClientID, sdp: String) async throws -> String {
         state.withLock {
@@ -202,6 +223,7 @@ final class FakeMedia: MediaSignaling, @unchecked Sendable {
 
     func clientDidLeave(_ client: ClientID) async {
         state.withLock { $0.left.append(client) }
+        await onLeave()
     }
 
     func driverDidChange(_ driver: ClientID?) async {

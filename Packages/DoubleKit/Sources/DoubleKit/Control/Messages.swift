@@ -6,13 +6,15 @@ import Foundation
 /// A message from a browser (or test client).
 public enum ClientMessage: Sendable, Equatable, Decodable {
     case join(Join)
-    case offer(sdp: String)
+    case offer(sdp: String, shareCamera: Bool = false)
     /// `nil` = end of candidates.
     case ice(IceCandidate?)
     /// `throttle` and `turn` in -1...1 (clamped on decode); forward and right are positive.
     case drive(throttle: Double, turn: Double)
     case pole(PoleAction)
     case kickstand(KickstandAction)
+    case displayText(String)
+    case returnToText
     case stop
     case takeControl
     case releaseControl
@@ -35,7 +37,7 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case type, v, clientKey, name, code, wantControl, sdp, candidate, throttle, turn, action, t
+        case type, v, clientKey, name, code, wantControl, sdp, shareCamera, candidate, throttle, turn, action, t, text
     }
 
     public init(from decoder: any Decoder) throws {
@@ -55,7 +57,10 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
                 wantControl: try c.decodeIfPresent(Bool.self, forKey: .wantControl) ?? false
             ))
         case "offer":
-            self = .offer(sdp: try c.decode(String.self, forKey: .sdp))
+            self = .offer(
+                sdp: try c.decode(String.self, forKey: .sdp),
+                shareCamera: try c.decodeIfPresent(Bool.self, forKey: .shareCamera) ?? false
+            )
         case "ice":
             self = .ice(try c.decodeIfPresent(IceCandidate.self, forKey: .candidate))
         case "drive":
@@ -69,6 +74,14 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
             self = .pole(try c.decode(PoleAction.self, forKey: .action))
         case "kickstand":
             self = .kickstand(try c.decode(KickstandAction.self, forKey: .action))
+        case "displayText":
+            let text = try c.decode(String.self, forKey: .text)
+            guard text.utf16.count <= 100 else {
+                throw DecodingError.dataCorruptedError(forKey: .text, in: c, debugDescription: "message too long")
+            }
+            self = .displayText(text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " "))
+        case "returnToText":
+            self = .returnToText
         case "stop":
             self = .stop
         case "takeControl":
@@ -193,20 +206,23 @@ public struct SessionSummary: Sendable, Equatable, Codable {
     public var driverId: ClientID?
     public var clients: Int
     public var mediaPeers: Int
+    public var congressMode: Bool
 
-    public init(driverId: ClientID? = nil, clients: Int = 0, mediaPeers: Int = 0) {
+    public init(driverId: ClientID? = nil, clients: Int = 0, mediaPeers: Int = 0, congressMode: Bool = false) {
         self.driverId = driverId
         self.clients = clients
         self.mediaPeers = mediaPeers
+        self.congressMode = congressMode
     }
 
-    private enum CodingKeys: String, CodingKey { case driverId, clients, mediaPeers }
+    private enum CodingKeys: String, CodingKey { case driverId, clients, mediaPeers, congressMode }
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(driverId, forKey: .driverId)
         try c.encode(clients, forKey: .clients)
         try c.encode(mediaPeers, forKey: .mediaPeers)
+        try c.encode(congressMode, forKey: .congressMode)
     }
 }
 

@@ -16,10 +16,18 @@ import Foundation
 public actor SessionHub {
     public typealias IPadStatusProvider = @Sendable () async -> IPadStatus
 
+    private enum DriverCamera: Equatable {
+        case off
+        case pending(UUID)
+        case sharing
+    }
+
     private struct Connection {
         let transport: any ClientTransport
         let secure: Bool
         var joined = false
+        var displayText = ""
+        var camera = DriverCamera.off
         var name: String?
         var lastSeen: ContinuousClock.Instant
         /// An offer was accepted (or is being handled) and the client hasn't left.
@@ -46,6 +54,8 @@ public actor SessionHub {
     private var mediaConsumer: Task<Void, Never>?
     private var clientCounter = 0
     private var lockoutLogged = false
+    private var changingMode = false
+    private var driverGeneration = 0
 
     /// Events for the app UI. One consumer; the oldest events are dropped if it falls behind.
     public nonisolated let events: AsyncStream<HubEvent>
@@ -124,17 +134,22 @@ public actor SessionHub {
         isRunning = false
         for task in backgroundTasks { task.cancel() }
         backgroundTasks = []
+        await closeSessions()
+        await driveLoop.stop()
+    }
+
+    private func closeSessions() async {
         let gone = connections
         connections = [:]
         for connection in gone.values {
             connection.transport.close(code: HubCloseCode.serverStopping, reason: "server stopping")
         }
-        roster = SessionRoster(reclaimGrace: timings.reclaimGrace)
+        roster.clearMembers()
+        driverGeneration += 1
         lastBroadcast = nil
         emitClients()
         eventSink.yield(.driverChanged(driver: nil, reason: .left))
         await driveLoop.setDriver(nil)
-        await driveLoop.stop()
         if let media {
             for (id, connection) in gone where connection.hasMedia { await media.clientDidLeave(id) }
             await media.driverDidChange(nil)
@@ -144,8 +159,21 @@ public actor SessionHub {
     // MARK: Settings and snapshots
 
     public func updateConfig(_ config: HubConfig) async {
+        let modeChanged = self.config.congressMode != config.congressMode
         self.config = config
-        await driveLoop.setLimits(Self.driveLimits(config: config, timings: timings, hasMedia: media != nil))
+        // While teardown is suspended, fold new settings into the same transition.
+        // Keep joins closed until the drive loop has the latest limits.
+        guard !changingMode else { return }
+        defer { if modeChanged { changingMode = false } }
+        if modeChanged {
+            changingMode = true
+            await closeSessions()
+        }
+        while true {
+            let latest = self.config
+            await driveLoop.setLimits(Self.driveLimits(config: latest, timings: timings, hasMedia: media != nil))
+            if self.config == latest { return }
+        }
     }
 
     public var driverID: ClientID? { roster.driverID }
@@ -163,7 +191,8 @@ public actor SessionHub {
             session: SessionSummary(
                 driverId: roster.driverID,
                 clients: roster.remoteCount,
-                mediaPeers: connections.values.count { $0.countsAsMediaPeer }
+                mediaPeers: connections.values.count { $0.countsAsMediaPeer },
+                congressMode: config.congressMode
             ),
             ts: (Date().timeIntervalSince1970 * 1000).rounded()
         )
@@ -178,7 +207,7 @@ public actor SessionHub {
 
     /// Makes the iPad's local pad the driver. Always allowed (ignores `allowTakeover`).
     public func localTakeControl() async {
-        roster.joinLocal(id: .localPad, name: "iPad", now: .now)
+        roster.joinLocal(id: .localPad, name: "Local operator", now: .now)
         if case .success(let change?) = roster.takeControl(.localPad, allowTakeover: true) {
             await applyDriverChange(change)
         } else {
@@ -230,6 +259,11 @@ public actor SessionHub {
 
     // MARK: Serving clients
 
+    private enum PendingMedia: Sendable {
+        case offer(sdp: String, cameraOffer: UUID?)
+        case ice(IceCandidate?)
+    }
+
     /// Serves one client until its connection closes. Call from the connection's task.
     public nonisolated func serve(_ transport: any ClientTransport, secure: Bool) async {
         guard let id = await register(transport, secure: secure) else {
@@ -238,7 +272,7 @@ public actor SessionHub {
         }
         // offer/ice run on their own serial queue: the media engine can take a while to answer,
         // and this client's `stop` and `drive` mustn't wait behind it.
-        let (mediaQueue, mediaSink) = AsyncStream.makeStream(of: ClientMessage.self)
+        let (mediaQueue, mediaSink) = AsyncStream.makeStream(of: PendingMedia.self)
         Task { [weak self] in
             for await message in mediaQueue {
                 guard let self else { return }
@@ -253,7 +287,7 @@ public actor SessionHub {
     }
 
     private func register(_ transport: any ClientTransport, secure: Bool) -> ClientID? {
-        guard isRunning else { return nil }
+        guard isRunning, !changingMode else { return nil }
         clientCounter += 1
         let suffix = String(UInt16.random(in: .min ... .max), radix: 16)
         let id = ClientID("c\(clientCounter)-\(suffix)")
@@ -263,7 +297,7 @@ public actor SessionHub {
 
     /// Handles one message. Returns `offer`/`ice` instead of handling them; the caller queues them
     /// for `handleMedia`.
-    private func handle(_ text: String, from id: ClientID) async -> ClientMessage? {
+    private func handle(_ text: String, from id: ClientID) async -> PendingMedia? {
         guard var connection = connections[id] else { return nil }
         connection.lastSeen = .now
         connections[id] = connection
@@ -302,6 +336,15 @@ public actor SessionHub {
         case .kickstand(let action):
             guard checkDriver(id), checkRobot(id) else { return nil }
             await kickstand(action)
+        case .displayText, .returnToText:
+            guard config.congressMode else {
+                send(.error(code: .badMessage, message: "Congress mode is off"), to: id)
+                return nil
+            }
+            guard checkDriver(id) else { return nil }
+            if case .displayText(let text) = message { connections[id]?.displayText = text }
+            connections[id]?.camera = .off
+            emitClients()
         case .stop:
             await emergencyStop(by: id)
         case .takeControl:
@@ -315,22 +358,27 @@ public actor SessionHub {
             }
         case .releaseControl:
             if let change = roster.releaseControl(id) { await applyDriverChange(change) }
-        case .offer, .ice:
-            return message
+        case .offer(let sdp, let shareCamera):
+            // Each opt-in replaces the previous one, even if the driver hasn't changed.
+            let optedIn = config.congressMode && shareCamera && roster.driverID == id
+            let token = optedIn ? UUID() : nil
+            connections[id]?.camera = token.map(DriverCamera.pending) ?? .off
+            if connection.camera == .sharing { emitClients() }
+            return .offer(sdp: sdp, cameraOffer: token)
+        case .ice(let candidate):
+            return .ice(candidate)
         }
         return nil
     }
 
     /// `offer` and `ice`, in the client's order, on the client's media queue.
-    private func handleMedia(_ message: ClientMessage, from id: ClientID) async {
+    private func handleMedia(_ message: PendingMedia, from id: ClientID) async {
         guard connections[id]?.joined == true else { return }
         switch message {
-        case .offer(let sdp):
-            await handleOffer(sdp, from: id)
+        case .offer(let sdp, let cameraOffer):
+            await handleOffer(sdp, from: id, cameraOffer: cameraOffer)
         case .ice(let candidate):
             await media?.handleRemoteCandidate(client: id, candidate: candidate)
-        default:
-            break
         }
     }
 
@@ -388,7 +436,7 @@ public actor SessionHub {
         )
     }
 
-    private func handleOffer(_ sdp: String, from id: ClientID) async {
+    private func handleOffer(_ sdp: String, from id: ClientID, cameraOffer: UUID?) async {
         guard let media else {
             send(.error(code: .mediaUnavailable, message: "this server has no video"), to: id)
             return
@@ -398,13 +446,21 @@ public actor SessionHub {
             send(.error(code: .mediaFull, message: "too many video clients; control and status still work"), to: id)
             return
         }
+        func canShare() -> Bool {
+            guard let cameraOffer, roster.driverID == id else { return false }
+            return connections[id]?.camera == .pending(cameraOffer)
+        }
         connections[id]?.hasMedia = true
         do {
-            let answer = try await media.handleOffer(client: id, sdp: sdp)
+            let answer = try await media.handleOffer(client: id, sdp: sdp, shareCamera: canShare())
             guard connections[id] != nil else {
                 // Left while the engine was answering; make sure its peer is gone.
                 await media.clientDidLeave(id)
                 return
+            }
+            if canShare() {
+                connections[id]?.camera = .sharing
+                emitClients()
             }
             send(.answer(sdp: answer), to: id)
         } catch {
@@ -436,7 +492,7 @@ public actor SessionHub {
     private func emergencyStop(by id: ClientID?) async {
         eventSink.yield(.emergencyStop(by: id))
         let by = id ?? .localPad
-        let byName = roster.member(by)?.name ?? (by == .localPad ? "iPad" : nil)
+        let byName = roster.member(by)?.name ?? (by == .localPad ? "Local operator" : nil)
         await driveLoop.eStop()
         let text = ServerMessage.estop(by: by, byName: byName).jsonText()
         for connection in connections.values where connection.joined {
@@ -470,6 +526,12 @@ public actor SessionHub {
     /// Tells everyone (except `skipping`, who got a `welcome`), then stops the robot and points the
     /// drive gate and the media presenter at the new driver.
     private func applyDriverChange(_ change: SessionRoster.DriverChange, skipping: ClientID? = nil) async {
+        driverGeneration += 1
+        let generation = driverGeneration
+        if let previous = change.previous {
+            connections[previous]?.displayText = ""
+            connections[previous]?.camera = .off
+        }
         let driver = change.current
         let driverName = driver.flatMap { roster.member($0)?.name }
         for (id, connection) in connections where connection.joined && id != skipping {
@@ -480,17 +542,20 @@ public actor SessionHub {
         eventSink.yield(.driverChanged(driver: driver.flatMap { hubClient($0) }, reason: change.reason))
         emitClients()
         broadcastStatus(force: false)
-        await syncDriver()
+        await syncDriveLoop()
+        // A later handoff may have finished while the robot was stopping. Only the latest
+        // change can revoke the previous camera and select the new presenter.
+        guard generation == driverGeneration else { return }
+        await media?.driverDidChange(driver)
     }
 
-    /// Brings the drive loop and media engine in line with the roster. Concurrent driver changes
-    /// can reach the drive loop out of order, so repeat until the roster didn't move meanwhile.
-    private func syncDriver() async {
+    /// Concurrent driver changes can reach the drive loop out of order. Repeat until it
+    /// matches the roster, without replaying media callbacks.
+    private func syncDriveLoop() async {
         while true {
             let driver = roster.driverID
             let mediaState = driver.flatMap { connections[$0]?.mediaState }
             await driveLoop.setDriver(driver, mediaState: mediaState, videoExempt: driver == ClientID.localPad)
-            await media?.driverDidChange(driver)
             guard roster.driverID == driver else { continue }
             if let driver, let latest = connections[driver]?.mediaState, latest != mediaState {
                 await driveLoop.updateMedia(latest, for: driver)
@@ -598,7 +663,9 @@ public actor SessionHub {
             secure: connection?.secure ?? member.isLocal,
             isLocal: member.isLocal,
             remoteAddress: connection?.transport.remoteAddress,
-            mediaState: connection?.mediaState
+            mediaState: connection?.mediaState,
+            displayText: connection?.displayText ?? "",
+            sharesCamera: roster.driverID == id && connection?.camera == .sharing
         )
     }
 
@@ -613,7 +680,7 @@ public actor SessionHub {
             acceleration: timings.acceleration,
             driveTimeout: timings.driveTimeout,
             poleTimeout: timings.poleTimeout,
-            requireVideo: config.requireVideoForDriving && hasMedia
+            requireVideo: config.requireVideoForDriving && hasMedia && !config.congressMode
         )
     }
 }
