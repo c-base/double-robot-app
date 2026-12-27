@@ -581,6 +581,8 @@ async function onConnect(e) {
   const code = els.inCode.value.trim();
   store.set('localStorage', 'double.name', name);
   store.set('localStorage', 'double.code', code);
+  // A silent Congress form stays receive-only even if the iPad changes mode before welcome.
+  if (state.congressMode && !state.audioEnabled) els.inSendMic.checked = false;
   requestMediaOnJoin = true;
   update({ name, code, connectBusy: true, connectError: null, insecureReason: null, acquiring: null });
 

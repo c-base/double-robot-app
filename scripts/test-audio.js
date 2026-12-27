@@ -1,5 +1,6 @@
 // Run on fresh localhost simulator join pages in normal mode and Congress mode with audio on.
 // Fill in the code first. The normal branch also checks an opt-out across mode changes.
+// Repeat in normal mode with ?silentJoin to submit a stale, audio-disabled Congress form.
 // Synthetic tracks keep the computer's camera and microphone off.
 (async () => {
   const get = (id) => document.getElementById(id);
@@ -45,7 +46,8 @@
       return send.call(this, data);
     };
     if (!window.__double.state.congressMode) {
-      get('in-send-mic').click();
+      const silentJoin = new URLSearchParams(location.search).has('silentJoin');
+      if (!silentJoin) get('in-send-mic').click();
       get('in-send-cam').checked = false;
       const fetchMode = window.fetch;
       try {
@@ -58,9 +60,11 @@
       } finally {
         window.fetch = fetchMode;
       }
-      document.dispatchEvent(new Event('visibilitychange'));
-      await waitFor(() => !get('in-send-mic').disabled, 'Normal microphone choice did not return');
-      check(!get('in-send-mic').checked, 'Mode refresh lost the opt-out');
+      if (!silentJoin) {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await waitFor(() => !get('in-send-mic').disabled, 'Normal microphone choice did not return');
+        check(!get('in-send-mic').checked, 'Mode refresh lost the opt-out');
+      }
       let requestedAudio = false;
       media.getUserMedia = async ({ audio }) => {
         requestedAudio ||= !!audio;
@@ -69,8 +73,9 @@
       get('connect-form').requestSubmit();
       const offer = await nextOffer('No normal call offer');
       const audioSection = offer.sdp.split('m=audio')[1]?.split('m=')[0];
-      check(!requestedAudio && audioSection?.includes('a=recvonly'), 'Normal join ignored mic opt-out');
-      return 'Normal microphone opt-out survived mode changes';
+      check(!requestedAudio && audioSection?.includes('a=recvonly'),
+        silentJoin ? 'Silent form requested a hidden microphone' : 'Normal join ignored mic opt-out');
+      return silentJoin ? 'Silent form stayed receive-only' : 'Normal microphone opt-out survived mode changes';
     }
 
     let grant;
