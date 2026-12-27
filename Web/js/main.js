@@ -393,6 +393,7 @@ function promptForCode() {
 // the user to press Reconnect (which in turn replaces the other one).
 function onReplaced() {
   rtc.close();
+  if (state.congressMode) stopMicrophone();
   update({ replaced: true });
 }
 

@@ -1,4 +1,5 @@
 // Run in the browser console on the normal simulator join page with the code filled in.
+// Repeat with /mode blocked to check the microphone default before mode discovery.
 // Pause playback and withhold the next offer so no new frames can clear a stall.
 (async () => {
   const { state, sig } = window.__double;
@@ -18,9 +19,11 @@
   const devices = navigator.mediaDevices;
   const capture = devices.getUserMedia;
   let prompts = 0;
+  let requestedMic = false;
   try {
     let failCapture;
-    devices.getUserMedia = async () => {
+    devices.getUserMedia = async ({ audio }) => {
+      requestedMic ||= !!audio;
       prompts++;
       if (prompts > 1) throw new DOMException('Missing device', 'NotFoundError');
       return new Promise((_, reject) => {
@@ -28,9 +31,9 @@
       });
     };
     document.getElementById('in-send-cam').checked = true;
-    document.getElementById('in-send-mic').checked = true;
     document.getElementById('connect-form').requestSubmit();
     await until(() => failCapture, 'No initial capture request');
+    if (!requestedMic) throw new Error('Normal call lost its default microphone request');
     const pending = state.clientId;
     sig.start();
     await until(() => state.clientId !== pending, 'Did not reconnect during capture');
