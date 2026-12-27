@@ -87,6 +87,9 @@
     up.dispatchEvent(new PointerEvent('pointerup', hold));
     down.click();
     check(pole() === 'stop', 'Keyboard activation must stop automatic travel without reversing');
+    const repeat = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true });
+    if (down.dispatchEvent(repeat)) down.click();
+    check(pole() === 'stop', 'Holding Enter must not restart pole movement');
 
     left.click();
     tap(up);
@@ -139,6 +142,9 @@
     check(!pressed(right), 'A second E-STOP must work immediately');
     const stoppedAt = messages.length;
     await wait(350);
+    check(messages.slice(stoppedAt).some(m =>
+      m.type === 'drive' && m.stopId != null && m.throttle === 0 && m.turn === 0
+    ), 'The driver did not acknowledge E-STOP with a neutral command');
     check(!pressed(right) && !messages.slice(stoppedAt).some(m =>
       (m.type === 'drive' && (m.turn || m.throttle)) || (m.type === 'pole' && m.action !== 'stop')
     ), 'Motion resumed after E-STOP');

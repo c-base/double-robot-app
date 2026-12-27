@@ -11,7 +11,7 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
     /// `nil` = end of candidates.
     case ice(IceCandidate?)
     /// `throttle` and `turn` in -1...1 (clamped on decode); forward and right are positive.
-    case drive(throttle: Double, turn: Double, refreshOnly: Bool = false)
+    case drive(throttle: Double, turn: Double, refreshOnly: Bool = false, stopId: Int? = nil)
     case pole(PoleAction, refreshOnly: Bool = false)
     case kickstand(KickstandAction)
     case displayText(String)
@@ -27,18 +27,24 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
         public var name: String?
         public var code: String?
         public var wantControl: Bool
+        public var ackStops: Bool
 
-        public init(v: Int = 1, clientKey: String, name: String? = nil, code: String? = nil, wantControl: Bool) {
+        public init(
+            v: Int = 1, clientKey: String, name: String? = nil, code: String? = nil,
+            wantControl: Bool, ackStops: Bool = false
+        ) {
             self.v = v
             self.clientKey = clientKey
             self.name = name
             self.code = code
             self.wantControl = wantControl
+            self.ackStops = ackStops
         }
     }
 
     private enum CodingKeys: String, CodingKey {
-        case type, v, clientKey, name, code, wantControl, sdp, shareCamera, candidate, throttle, turn, action, t, text, refreshOnly
+        case type, v, clientKey, name, code, wantControl, sdp, shareCamera, candidate,
+            throttle, turn, action, t, text, refreshOnly, ackStops, stopId
     }
 
     public init(from decoder: any Decoder) throws {
@@ -55,7 +61,8 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
                 clientKey: clientKey,
                 name: try c.decodeIfPresent(String.self, forKey: .name).map { String($0.prefix(64)) },
                 code: try c.decodeIfPresent(String.self, forKey: .code),
-                wantControl: try c.decodeIfPresent(Bool.self, forKey: .wantControl) ?? false
+                wantControl: try c.decodeIfPresent(Bool.self, forKey: .wantControl) ?? false,
+                ackStops: try c.decodeIfPresent(Bool.self, forKey: .ackStops) ?? false
             ))
         case "offer":
             self = .offer(
@@ -74,7 +81,8 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
             }
             self = .drive(
                 throttle: throttle.clamped(to: -1...1), turn: turn.clamped(to: -1...1),
-                refreshOnly: try c.decodeIfPresent(Bool.self, forKey: .refreshOnly) ?? false
+                refreshOnly: try c.decodeIfPresent(Bool.self, forKey: .refreshOnly) ?? false,
+                stopId: try c.decodeIfPresent(Int.self, forKey: .stopId)
             )
         case "pole":
             self = .pole(
@@ -296,7 +304,7 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
     case error(code: ErrorCode, message: String)
     /// Someone pressed E-STOP (`by` is a client id or `local-ipad`). Sent to every joined client.
     /// The robot stays stopped until the driver sends a neutral drive.
-    case estop(by: ClientID, byName: String?)
+    case estop(by: ClientID, byName: String?, stopId: Int)
 
     public struct Welcome: Sendable, Equatable {
         public var v: Int
@@ -340,7 +348,7 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
 
     private enum CodingKeys: String, CodingKey {
         case type, v, clientId, role, iceServers, secure, limits, server, status, sdp, candidate, driverId,
-            driverName, reason, robot, ipad, session, ts, t, code, message, by, byName
+            driverName, reason, robot, ipad, session, ts, t, code, message, by, byName, stopId
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -381,7 +389,8 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
             try c.encode("error", forKey: .type)
             try c.encode(code, forKey: .code)
             try c.encode(message, forKey: .message)
-        case .estop(let by, let byName):
+        case .estop(let by, let byName, let stopId):
+            try c.encode(stopId, forKey: .stopId)
             try c.encode("estop", forKey: .type)
             try c.encode(by, forKey: .by)
             try c.encodeIfPresent(byName, forKey: .byName)

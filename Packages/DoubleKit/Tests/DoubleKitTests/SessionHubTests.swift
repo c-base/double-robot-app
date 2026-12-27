@@ -212,6 +212,38 @@ import Testing
         await hub.stop()
     }
 
+    @Test func queuedReversalCannotAcknowledgeAViewerStop() async throws {
+        let hub = await makeHub()
+        let (driver, reader) = connect(hub)
+        driver.receive(#"{"type":"join","v":1,"clientKey":"driver","wantControl":true,"ackStops":true}"#)
+        _ = try await reader.next("welcome")
+        let (viewer, _, _) = try await joined(hub, key: "viewer", wantControl: false)
+        driver.receive(driveJSON(0, -1))
+        try await eventually { await robot.lastDrive.turn < 0 }
+
+        viewer.receive(#"{"type":"stop"}"#)
+        let first = try await reader.next("estop")
+        // The driver pressed the other arrow before the stop reached their browser.
+        driver.receive(driveJSON(0, 0))
+        driver.receive(driveJSON(0, 1))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await robot.lastDrive.turn == 0)
+
+        let oldID = try #require(first["stopId"] as? Int)
+        viewer.receive(#"{"type":"stop"}"#)
+        let stop = try await reader.next("estop")
+        let id = try #require(stop["stopId"] as? Int)
+        driver.receive(#"{"type":"drive","throttle":0,"turn":0,"stopId":\#(oldID)}"#)
+        driver.receive(driveJSON(0, 1))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await robot.lastDrive.turn == 0)
+
+        driver.receive(#"{"type":"drive","throttle":0,"turn":0,"stopId":\#(id)}"#)
+        driver.receive(driveJSON(0, 1))
+        try await eventually { await robot.lastDrive.turn > 0 }
+        await hub.stop()
+    }
+
     /// A viewer's `stop` while the driver holds a key: the robot stays stopped although the
     /// driver's browser keeps sending drive, everyone is told, and a neutral drive re-arms.
     @Test func eStopLatchesAndIsBroadcast() async throws {

@@ -192,7 +192,7 @@ document.addEventListener('visibilitychange', () => {
 const sig = new Signaling({
   url: signalingURL(),
   makeJoin() {
-    const m = { type: 'join', v: 1, clientKey: state.clientKey, wantControl: state.wantControl };
+    const m = { type: 'join', v: 1, clientKey: state.clientKey, wantControl: state.wantControl, ackStops: true };
     if (state.name) m.name = state.name;
     if (state.code) m.code = state.code;
     return m;
@@ -355,7 +355,7 @@ let estopTimer = 0;
 // Someone (maybe us) pressed E-STOP. The server ignores drive until the driver releases the
 // controls, so stop every input loop now and make the user let go before driving again.
 function handleEStop(m) {
-  controls?.remoteStop();
+  controls?.remoteStop(m.stopId);
   const who = m.by === state.clientId ? 'you'
     : m.by === LOCAL_PAD_ID ? 'the local operator'
       : (m.byName || 'another user');

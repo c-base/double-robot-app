@@ -26,6 +26,8 @@ public actor SessionHub {
         let transport: any ClientTransport
         let secure: Bool
         var joined = false
+        var ackStops = false
+        var pendingStopID: Int?
         var displayText = ""
         var camera = DriverCamera.off
         var name: String?
@@ -56,6 +58,7 @@ public actor SessionHub {
     private var lockoutLogged = false
     private var changingMode = false
     private var driverGeneration = 0
+    private var stopID = 0
 
     /// Events for the app UI. One consumer; the oldest events are dropped if it falls behind.
     public nonisolated let events: AsyncStream<HubEvent>
@@ -331,13 +334,20 @@ public actor SessionHub {
             send(.error(code: .badMessage, message: "already joined"), to: id)
         case .ping(let t):
             send(.pong(t: t), to: id)
-        case .drive(let throttle, let turn, let refreshOnly):
-            guard checkDriver(id), checkRobot(id) else { return nil }
+        case .drive(let throttle, let turn, let refreshOnly, let stopId):
+            guard checkDriver(id) else { return nil }
+            // A neutral command queued before E-STOP must not re-arm a later reversal.
+            if let pending = connections[id]?.pendingStopID {
+                guard stopId == pending, !refreshOnly, throttle == 0, turn == 0 else { return nil }
+                // The robot can disconnect between the stop and its acknowledgement.
+                connections[id]?.pendingStopID = nil
+            } else if !checkRobot(id) { return nil }
             let result = await driveLoop.drive(from: id, throttle: throttle, turn: turn, refreshOnly: refreshOnly)
             if result == .expired { reportExpiredMotion(to: id) }
             eventSink.yield(.driveInput(DriveInput(from: id, throttle: throttle, turn: turn, result: result)))
         case .pole(let action, let refreshOnly):
             guard checkDriver(id), checkRobot(id) else { return nil }
+            guard action == .stop || connections[id]?.pendingStopID == nil else { return nil }
             let result = await driveLoop.pole(from: id, action: action, refreshOnly: refreshOnly)
             if result == .expired { reportExpiredMotion(to: id) }
         case .kickstand(let action):
@@ -423,6 +433,7 @@ public actor SessionHub {
             await disconnect(id, code: HubCloseCode.badCode, reason: "wrong access code")
         case .accepted(let role, let change, let replaced):
             connections[id]?.joined = true
+            connections[id]?.ackStops = join.ackStops
             connections[id]?.name = join.name
             let old = replaced.flatMap { connections.removeValue(forKey: $0) }
             old?.transport.close(code: HubCloseCode.replaced, reason: "replaced by a newer connection")
@@ -511,8 +522,14 @@ public actor SessionHub {
         eventSink.yield(.emergencyStop(by: id))
         let by = id ?? .localPad
         let byName = roster.member(by)?.name ?? (by == .localPad ? "Local operator" : nil)
+        stopID += 1
+        let current = stopID
+        if let driver = roster.driverID, connections[driver]?.ackStops == true {
+            connections[driver]?.pendingStopID = current
+        }
         await driveLoop.eStop()
-        let text = ServerMessage.estop(by: by, byName: byName).jsonText()
+        guard stopID == current else { return }
+        let text = ServerMessage.estop(by: by, byName: byName, stopId: current).jsonText()
         for connection in connections.values where connection.joined {
             connection.transport.send(text)
         }
@@ -551,6 +568,7 @@ public actor SessionHub {
         driverGeneration += 1
         let generation = driverGeneration
         if let previous = change.previous {
+            connections[previous]?.pendingStopID = nil
             connections[previous]?.displayText = ""
             connections[previous]?.camera = .off
         }

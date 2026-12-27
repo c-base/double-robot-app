@@ -66,7 +66,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   // or finger that was down when video stalled can't restart the robot by itself.
   let needsNeutral = false;
   // The server latched a stop (E-STOP or Park) and waits for a neutral drive from the driver.
-  let rearmPending = false;
+  let rearmPending = null;
   let pole = { dir: null, timer: 0, source: null };
   let lastTap = null;
   const lastPoleStop = { up: -Infinity, down: -Infinity };
@@ -123,9 +123,6 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     for (const type of ['pointercancel', 'lostpointercapture']) {
       button.addEventListener(type, (e) => { if (ownsPress(e)) pendingTurn = null; });
     }
-    button.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && e.repeat) e.preventDefault();
-    });
     button.addEventListener('click', (e) => { if (e.detail === 0) toggle(); });
   }
   bindRotation(els.rotateLeft, -1);
@@ -166,7 +163,9 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     } else if (lastSentNonZero || (rearmPending && mayControl)) {
       // After losing the driver role or the robot the server has already stopped it. The zero
       // also re-arms a latched stop; until it goes out, currentDrive() stays at zero.
-      if (mayControl && send({ type: 'drive', throttle: 0, turn: 0 })) rearmPending = false;
+      if (mayControl && send({ type: 'drive', throttle: 0, turn: 0, stopId: rearmPending?.stopId })) {
+        rearmPending = null;
+      }
       lastSentNonZero = false;
     }
   }
@@ -194,8 +193,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   }
 
   /** The server latched a stop: halt, and re-arm with a neutral drive once input is released. */
-  function latched() {
-    rearmPending = true;
+  function latched(stopId = rearmPending?.stopId) {
+    rearmPending = { stopId };
     halt();
   }
 
@@ -320,6 +319,13 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   els.boost.addEventListener('click', () => setBoostToggle(!boostToggle));
 
   // ---------- Keyboard ----------
+
+  // Holding Enter after cancelling automatic motion must not activate the button again.
+  for (const button of [els.rotateLeft, els.rotateRight, els.poleUp, els.poleDown]) {
+    button.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.repeat) e.preventDefault();
+    });
+  }
 
   window.addEventListener('keydown', (e) => {
     if (isTextField(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
