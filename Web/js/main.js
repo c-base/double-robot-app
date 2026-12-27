@@ -129,8 +129,9 @@ function update(patch) {
         driver: state.role === 'driver',
         standing: state.status?.robot?.kickstand === 'retracted',
         poleHeight: state.status?.robot?.poleHeight,
+        driveTimeoutMs: state.limits?.driveTimeoutMs ?? 400,
         // Never queue hands-free motion while the video connection is being established.
-        autoReady: state.congressMode || state.media === 'connected' || state.media === 'unavailable',
+        autoReady: state.status?.session?.requireVideo === false || state.media === 'connected',
         robot: state.status?.robot?.connected === true,
         keyboardPaused: state.keyboardPaused,
         stalled: !state.congressMode && state.videoStalled,
@@ -402,6 +403,7 @@ function onReplaced() {
 }
 
 function handleError(m) {
+  if (m.code === 'motion_expired') controls.halt();
   if (m.code === 'bad_code') {
     promptForCode();
     return;

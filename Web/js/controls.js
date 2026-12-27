@@ -22,6 +22,8 @@ const POLE_REPEAT_MS = 200;
 const POLE_NUDGE_MS = 400;          // keyboard-activated pole button: one short move
 const TAP_MS = 300;
 const POLE_TRAVEL_MS = 15000;      // Stop even if the robot never reports the limit.
+const POLE_TIMEOUT_MS = 600;       // HubTimings.poleTimeout
+const HEIGHT_POLL_MS = 1000;       // RobotLink.statusPollInterval
 export const NORMAL_SCALE = 0.6;
 export const BOOST_SCALE = 1.0;
 
@@ -53,6 +55,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   let boostToggle = false;
   let rotation = 0;
   let pendingTurn = 0;
+  let lastRotation = null;
   // robot: the robot base is connected (status.robot.connected); the server refuses drive, pole
   // and kickstand with `robot_disconnected` otherwise, so don't send them.
   let gate = { connected: false, driver: false, robot: false, stalled: false };
@@ -66,6 +69,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   let rearmPending = false;
   let pole = { dir: null, timer: 0, source: null };
   let lastTap = null;
+  let leftLimitAt = -Infinity;
 
   function setNeedsNeutral(v) {
     if (needsNeutral === v) return;
@@ -78,6 +82,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   function setRotation(turn) {
     pendingTurn = 0;
+    lastRotation = null;
     rotation = turn;
     els.rotateLeft.setAttribute('aria-pressed', String(turn < 0));
     els.rotateRight.setAttribute('aria-pressed', String(turn > 0));
@@ -90,7 +95,17 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   function bindRotation(button, turn) {
     // A stop or manual input between pointerdown and click cancels the pending tap.
-    button.addEventListener('pointerdown', () => { pendingTurn = canRotate() ? turn : 0; });
+    button.addEventListener('pointerdown', (e) => {
+      if (e.button > 0) return;
+      if (rotation === turn) {
+        // A slip or a second finger can suppress click. Stop on contact.
+        setRotation(0);
+        tick();
+      } else {
+        pendingTurn = canRotate() ? turn : 0;
+      }
+    });
+    button.addEventListener('pointercancel', () => { pendingTurn = 0; });
     button.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && e.repeat) e.preventDefault();
     });
@@ -126,11 +141,14 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   }
 
   function tick() {
+    const now = performance.now();
+    if (lastRotation !== null && now - lastRotation >= gate.driveTimeoutMs) setRotation(0);
     const d = currentDrive();
     const nonZero = d.throttle !== 0 || d.turn !== 0;
     const mayControl = gate.connected && gate.driver && gate.robot;
     if (nonZero) {
-      send({ type: 'drive', throttle: d.throttle, turn: d.turn });
+      send({ type: 'drive', throttle: d.throttle, turn: d.turn, refreshOnly: lastRotation !== null });
+      if (rotation) lastRotation = now;
       lastSentNonZero = true;
     } else if (lastSentNonZero || (rearmPending && mayControl)) {
       // After losing the driver role or the robot the server has already stopped it. The zero
@@ -171,7 +189,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   // ---------- Pole ----------
 
   function atLimit(dir) {
-    return gate.poleHeight === (dir === 'up' ? 1 : 0);
+    return gate.poleHeight === (dir === 'up' ? 1 : 0) && performance.now() - leftLimitAt >= HEIGHT_POLL_MS;
   }
 
   function startPole(dir, source) {
@@ -179,14 +197,17 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     if (!canDrive() || rearmPending) return;
     if (pole.dir === dir && pole.source !== 'auto') return;
     stopPole();
-    pole = { dir, source, timer: 0 };
+    pole = { dir, source, timer: 0, lastSent: performance.now() };
     send({ type: 'pole', action: dir });
     pole.timer = setInterval(() => {
-      if (!canDrive() || (pole.source === 'auto' && performance.now() >= pole.deadline)) {
+      const now = performance.now();
+      const auto = pole.source === 'auto';
+      if (!canDrive() || (auto && (now >= pole.deadline || now - pole.lastSent >= POLE_TIMEOUT_MS))) {
         stopPole();
         return;
       }
-      send({ type: 'pole', action: dir });
+      send({ type: 'pole', action: dir, refreshOnly: auto });
+      pole.lastSent = now;
     }, POLE_REPEAT_MS);
     const btn = dir === 'up' ? els.poleUp : els.poleDown;
     btn.classList.add('held');
@@ -195,6 +216,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   function stopPole(source, { silent = false } = {}) {
     if (!pole.dir) return;
     if (source !== undefined && pole.source !== source) return;
+    // A quick reversal can precede the first height report after leaving an endpoint.
+    if (gate.poleHeight === (pole.dir === 'up' ? 0 : 1)) leftLimitAt = performance.now();
     clearInterval(pole.timer);
     els.poleUp.classList.remove('held');
     els.poleDown.classList.remove('held');
@@ -260,11 +283,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   // ---------- E-STOP ----------
 
-  let lastEStop = -Infinity;
   function eStop() {
-    const now = performance.now();
-    if (now - lastEStop < 300) return;   // pointerdown + click from the same press
-    lastEStop = now;
     send({ type: 'stop' });
     // The server stops drive and pole. Keep tracking held inputs until the driver releases them.
     lastSentNonZero = false;
@@ -273,7 +292,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     onEStop?.();
   }
   els.estop.addEventListener('pointerdown', (e) => { if (e.button <= 0) eStop(); });
-  els.estop.addEventListener('click', eStop);
+  els.estop.addEventListener('click', (e) => { if (e.detail === 0) eStop(); });
 
   // ---------- Boost ----------
 
@@ -421,6 +440,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   function setGate(next) {
     const before = canDrive();
+    if (next.poleHeight !== gate.poleHeight) leftLimitAt = -Infinity;
     gate = { ...gate, ...next };
     const after = canDrive();
     const ctlEnabled = gate.connected && gate.driver && gate.robot;

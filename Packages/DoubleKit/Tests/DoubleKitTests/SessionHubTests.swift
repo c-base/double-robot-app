@@ -154,6 +154,27 @@ import Testing
         await hub.stop()
     }
 
+    @Test func delayedRefreshCannotRestartMotionAfterWatchdogStop() async throws {
+        let hub = await makeHub()
+        let (driver, reader, _) = try await joined(hub, key: "d")
+        driver.receive(driveJSON(0, -1))
+        driver.receive(#"{"type":"pole","action":"up"}"#)
+        try await eventually { await robot.lastDrive.turn < 0 }
+        try await eventually { await robot.poleActions.last == .up }
+        try await eventually { await robot.lastDrive.turn == 0 }
+        try await eventually { await robot.poleActions.last == .stop }
+
+        driver.receive(#"{"type":"drive","throttle":0,"turn":-1,"refreshOnly":true}"#)
+        driver.receive(#"{"type":"pole","action":"up","refreshOnly":true}"#)
+        #expect(try await reader.next("error")["code"] as? String == "motion_expired")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await robot.lastDrive.turn == 0)
+        #expect(await robot.poleActions.last == .stop)
+        driver.receive(driveJSON(0, 1))
+        try await eventually { await robot.lastDrive.turn > 0 }
+        await hub.stop()
+    }
+
     @Test func viewerCannotDrive() async throws {
         let hub = await makeHub()
         _ = try await joined(hub, key: "d")
@@ -644,6 +665,8 @@ import Testing
         let media = FakeMedia()
         let hub = await makeHub(media: media, config: HubConfig(requireCode: false, requireVideoForDriving: true))
         let (driver, _, welcome) = try await joined(hub, key: "d")
+        let status = try #require(welcome["status"] as? JSONObject)
+        #expect((status["session"] as? JSONObject)?["requireVideo"] as? Bool == true)
         let id = ClientID(try #require(welcome["clientId"] as? String))
 
         driver.receive(driveJSON(1, 0))

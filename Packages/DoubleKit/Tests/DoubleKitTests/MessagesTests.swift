@@ -66,7 +66,7 @@ import Testing
     private let statusJSON = #"""
         {"robot":{"connected":true,"battery":0.5,"charging":false,"fullyCharged":false,"kickstand":"retracted","poleHeight":null,"firmware":"2.1","serial":"D2-1"},
          "ipad":{"battery":0.75,"charging":true,"thermal":"fair"},
-         "session":{"driverId":"c1-ab","clients":2,"mediaPeers":1,"congressMode":false,"audioEnabled":true},
+         "session":{"driverId":"c1-ab","clients":2,"mediaPeers":1,"congressMode":false,"audioEnabled":true,"requireVideo":false},
          "ts":1700000000000}
         """#
 
@@ -94,7 +94,7 @@ import Testing
         let payload = StatusPayload(robot: .disconnected, ipad: IPadStatus(), session: SessionSummary(), ts: 1)
         try expectJSON(.status(payload), equals: """
             {"type":"status","robot":{"connected":false,"battery":null,"charging":false,"fullyCharged":false,"kickstand":"unknown","poleHeight":null},
-             "ipad":{"battery":null,"charging":false,"thermal":"nominal"},"session":{"driverId":null,"clients":0,"mediaPeers":0,"congressMode":false,"audioEnabled":true},"ts":1}
+             "ipad":{"battery":null,"charging":false,"thermal":"nominal"},"session":{"driverId":null,"clients":0,"mediaPeers":0,"congressMode":false,"audioEnabled":true,"requireVideo":false},"ts":1}
             """)
     }
 
@@ -114,7 +114,7 @@ import Testing
     @Test func errorCodesMatchSchema() {
         #expect(Set(ErrorCode.allCases.map(\.rawValue)) == [
             "bad_code", "bad_message", "not_driver", "media_full", "media_unavailable", "robot_disconnected",
-            "takeover_disabled", "offer_failed",
+            "takeover_disabled", "offer_failed", "motion_expired",
         ])
     }
 

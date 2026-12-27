@@ -307,12 +307,16 @@ The robot accepts drive and pole commands without video in this mode. Changing m
 | `ice` | `candidate: {candidate:string, sdpMid:string\|null, sdpMLineIndex:number\|null} \| null` | `null` = end of candidates |
 | `returnToText` | | Immediately revoke Congress driver video and show the last posted message, even if WebRTC renegotiation fails. Driver only. |
 | `displayText` | `text:string` | Only the driver in Congress mode can set the message. This also revokes video. The limit is 100 UTF-16 code units. Whitespace collapses to single spaces. Empty text clears the display. |
-| `drive` | `throttle:number[-1,1], turn:number[-1,1]` | forward is +, right is +; 20 Hz while held, one zero on release; driver only |
-| `pole` | `action:"up"\|"down"\|"stop"` | repeat up/down every 200 ms while held; driver only |
+| `drive` | `throttle:number[-1,1], turn:number[-1,1], refreshOnly?:bool` | Forward and right are positive. The driver sends 20 Hz while steering or rotating and one zero on stop. |
+| `pole` | `action:"up"\|"down"\|"stop", refreshOnly?:bool` | The driver repeats up or down every 200 ms while holding the button or travelling to a limit. |
 | `kickstand` | `action:"deploy"\|"retract"` | driver only ("Park" / "Stand"); `deploy` stops and latches like `stop` (no `estop` message) |
 | `stop` | — | emergency all-stop; **any** role. Latches: the server ignores `drive` and `pole` up/down (pole stop still works) until the driver sends a neutral `drive` (throttle 0 and turn 0) after the stop. A driver change clears the latch. The server sends `estop` to every client |
 | `takeControl` / `releaseControl` | — | |
 | `ping` | `t:number` | 1 Hz; server replies `pong` with the same `t` (browser shows RTT); also the server's liveness signal |
+
+After the first command, automatic rotation and pole travel send `refreshOnly: true`.
+The server accepts these repeats only while the same motion is active and its watchdog has
+not expired. A rejected repeat returns `motion_expired` so the driver can start again.
 
 **Server → client**
 
@@ -322,10 +326,10 @@ The robot accepts drive and pole commands without video in this mode. Changing m
 | `answer` | `sdp:string` |
 | `ice` | same shape as the client's |
 | `role` | `role, driverId:string\|null, driverName?:string, reason:"joined"\|"takeover"\|"released"\|"reclaimed"\|"left"` |
-| `status` | `robot:{connected:bool, battery:number\|null (0–1), charging:bool, fullyCharged:bool, kickstand:"unknown"\|"deployed"\|"retracted"\|"deploying"\|"retracting", poleHeight:number\|null (0–1), firmware?:string, serial?:string}, ipad:{battery:number, charging:bool, thermal:"nominal"\|"fair"\|"serious"\|"critical"}, session:{driverId:string\|null, clients:number, mediaPeers:number, congressMode:bool, audioEnabled:bool}, ts:number` (2 Hz and on change) |
+| `status` | `robot:{connected:bool, battery:number\|null (0–1), charging:bool, fullyCharged:bool, kickstand:"unknown"\|"deployed"\|"retracted"\|"deploying"\|"retracting", poleHeight:number\|null (0–1), firmware?:string, serial?:string}, ipad:{battery:number, charging:bool, thermal:"nominal"\|"fair"\|"serious"\|"critical"}, session:{driverId:string\|null, clients:number, mediaPeers:number, congressMode:bool, audioEnabled:bool, requireVideo:bool}, ts:number` (2 Hz and on change) |
 | `pong` | `t:number` |
 | `estop` | `by:string` (client id, or `"local-ipad"` for the iPad), `byName?:string`. Someone sent `stop` (or pressed the iPad's E-STOP). The browser halts all input loops like on blur, shows "E-STOP by X", and drives again only after its input has returned to neutral; it sends one neutral `drive` to re-arm |
-| `error` | `code:"bad_code"\|"bad_message"\|"not_driver"\|"media_full"\|"media_unavailable"\|"robot_disconnected"\|"takeover_disabled"\|"offer_failed", message:string` |
+| `error` | `code:"bad_code"\|"bad_message"\|"not_driver"\|"media_full"\|"media_unavailable"\|"robot_disconnected"\|"takeover_disabled"\|"offer_failed"\|"motion_expired", message:string` |
 
 **Liveness**: the server closes a client after 5 s without any message. The browser treats 3 s without a `pong` as dead: it closes and reconnects. No WebSocket-level ping frames are needed, but answer the ones that arrive.
 

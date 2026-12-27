@@ -32,6 +32,10 @@
       button.dispatchEvent(new PointerEvent(type, { pointerId, pointerType: 'touch' }));
     }
   }
+  function tapArrow(button) {
+    tap(button);
+    button.dispatchEvent(new MouseEvent('click', { detail: 1 }));
+  }
   const pressed = button => button.getAttribute('aria-pressed') === 'true';
   try {
     const left = get('btn-rotate-left');
@@ -39,14 +43,18 @@
     check(left && right, 'Missing rotation controls');
     get('btn-stand').click();
     await until(() => !left.disabled, 'Rotation unavailable while standing');
-    left.click();
+    tapArrow(left);
     await until(() => drive()?.turn < 0, 'No left turn');
+    await wait(500);
     check(drive().throttle === 0 && pressed(left), 'Left turn must stay in place');
-    right.click();
+    check(drive().refreshOnly && drive().turn < 0, 'Rotation must refresh without restarting');
+    tapArrow(right);
     await until(() => drive()?.turn > 0, 'No right turn');
     check(drive().throttle === 0 && pressed(right) && !pressed(left), 'Wrong direction selected');
-    right.click();
-    check(drive().turn === 0 && !pressed(right), 'Second tap must stop immediately');
+    right.dispatchEvent(new PointerEvent('pointerdown', { isPrimary: false }));
+    check(drive().turn === 0 && !pressed(right), 'A second finger must stop even without click');
+    right.dispatchEvent(new MouseEvent('click', { detail: 1 }));
+    check(!pressed(right), 'A click after pointerdown must not restart rotation');
 
     left.click();
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW' }));
@@ -55,6 +63,7 @@
     check(!pressed(left) && drive().turn === 0, 'Rotation resumed after manual drive');
 
     const up = get('btn-pole-up');
+    const down = get('btn-pole-down');
     const hold = { pointerId: 10, pointerType: 'touch' };
     up.dispatchEvent(new PointerEvent('pointerdown', hold));
     await wait(400);
@@ -65,7 +74,7 @@
     check(pole() === 'stop', 'A hold must not count as a tap');
     tap(up, 0);
     check(pole() === 'up', 'Releasing pointer capture must not cancel full travel');
-    tap(up);
+    tap(down);
     check(pole() === 'stop', 'Tap must cancel pole travel');
 
     left.click();
@@ -77,6 +86,15 @@
     await wait(350);
     check(!pressed(left) && drive().turn === 0 && pole() === 'stop', 'Motion resumed after blur');
 
+    left.click();
+    tap(up);
+    tap(up);
+    // Block the browser long enough for both server watchdogs to expire.
+    const resumeAt = performance.now() + 750;
+    while (performance.now() < resumeAt) { /* simulate a stalled tab */ }
+    await wait(300);
+    check(!pressed(left) && drive().turn === 0 && pole() === 'stop', 'Motion resumed after a missed refresh');
+
     for (const [dir, limit] of [['up', '100%'], ['down', '0%']]) {
       const button = get('btn-pole-' + dir);
       tap(button);
@@ -86,6 +104,15 @@
       await until(() => height() === limit && pole() === 'stop', 'Failed to stop at ' + limit);
     }
 
+    // Reverse before the next height report. The last reported 0% may already be stale.
+    up.dispatchEvent(new PointerEvent('pointerdown', hold));
+    await wait(140);
+    up.dispatchEvent(new PointerEvent('pointerup', hold));
+    tap(down);
+    tap(down);
+    check(pole() === 'down', 'A stale height prevented reversal');
+    await until(() => pole() === 'stop' && height() === '0%', 'Quick reversal stopped short');
+
     right.click();
     tap(up);
     tap(up);
@@ -93,6 +120,9 @@
     get('btn-estop').click();
     left.dispatchEvent(new MouseEvent('click', { detail: 1 }));
     check(!pressed(left), 'A press that began before E-STOP must not start rotation');
+    right.click();
+    get('btn-estop').click();
+    check(!pressed(right), 'A second E-STOP must work immediately');
     const stoppedAt = messages.length;
     await wait(350);
     check(!pressed(right) && !messages.slice(stoppedAt).some(m =>

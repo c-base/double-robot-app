@@ -195,7 +195,8 @@ public actor SessionHub {
                 clients: roster.remoteCount,
                 mediaPeers: connections.values.count { $0.countsAsMediaPeer },
                 congressMode: config.congressMode,
-                audioEnabled: config.audioEnabled
+                audioEnabled: config.audioEnabled,
+                requireVideo: Self.driveLimits(config: config, timings: timings, hasMedia: media != nil).requireVideo
             ),
             ts: (Date().timeIntervalSince1970 * 1000).rounded()
         )
@@ -330,13 +331,15 @@ public actor SessionHub {
             send(.error(code: .badMessage, message: "already joined"), to: id)
         case .ping(let t):
             send(.pong(t: t), to: id)
-        case .drive(let throttle, let turn):
+        case .drive(let throttle, let turn, let refreshOnly):
             guard checkDriver(id), checkRobot(id) else { return nil }
-            let result = await driveLoop.drive(from: id, throttle: throttle, turn: turn)
+            let result = await driveLoop.drive(from: id, throttle: throttle, turn: turn, refreshOnly: refreshOnly)
+            if refreshOnly && result != .accepted { reportExpiredMotion(to: id) }
             eventSink.yield(.driveInput(DriveInput(from: id, throttle: throttle, turn: turn, result: result)))
-        case .pole(let action):
+        case .pole(let action, let refreshOnly):
             guard checkDriver(id), checkRobot(id) else { return nil }
-            _ = await driveLoop.pole(from: id, action: action)
+            let result = await driveLoop.pole(from: id, action: action, refreshOnly: refreshOnly)
+            if refreshOnly && result != .accepted { reportExpiredMotion(to: id) }
         case .kickstand(let action):
             guard checkDriver(id), checkRobot(id) else { return nil }
             await kickstand(action)
@@ -527,6 +530,10 @@ public actor SessionHub {
         if robotStatus.connected { return true }
         sendRateLimited(.robotDisconnected, "the robot is not connected", to: id)
         return false
+    }
+
+    private func reportExpiredMotion(to id: ClientID) {
+        sendRateLimited(.motionExpired, "Automatic motion stopped. Tap again to resume.", to: id)
     }
 
     private func sendRateLimited(_ code: ErrorCode, _ text: String, to id: ClientID) {

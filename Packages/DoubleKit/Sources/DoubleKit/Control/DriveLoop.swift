@@ -77,12 +77,12 @@ public actor DriveLoop {
         if wasOK && !safety.videoOK { await sendStop() }
     }
 
-    public func drive(from id: ClientID, throttle: Double, turn: Double) -> DriveInputResult {
-        safety.drive(from: id, throttle: throttle, turn: turn, now: .now)
+    public func drive(from id: ClientID, throttle: Double, turn: Double, refreshOnly: Bool = false) -> DriveInputResult {
+        safety.drive(from: id, throttle: throttle, turn: turn, refreshOnly: refreshOnly, now: .now)
     }
 
-    public func pole(from id: ClientID, action: PoleAction) async -> DriveInputResult {
-        let result = safety.pole(from: id, action: action, now: .now)
+    public func pole(from id: ClientID, action: PoleAction, refreshOnly: Bool = false) async -> DriveInputResult {
+        let result = safety.pole(from: id, action: action, refreshOnly: refreshOnly, now: .now)
         // A refused move (video down) also stopped the pole target.
         if action == .stop || result == .videoRequired, result != .notDriver {
             // Always sent: a tick suspended right now may be about to send a move.

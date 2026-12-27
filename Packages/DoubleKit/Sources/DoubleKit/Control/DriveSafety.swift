@@ -51,6 +51,8 @@ public enum DriveInputResult: Sendable, Equatable {
     case notDriver
     /// `requireVideo` is on and the driver's video isn't connected.
     case videoRequired
+    /// A delayed hands-free repeat cannot start or reverse motion.
+    case expired
     /// An emergency stop is latched: drive and pole moves are ignored until the driver sends a
     /// neutral drive (throttle 0 and turn 0).
     case eStopped
@@ -119,16 +121,22 @@ public struct DriveSafety: Sendable {
         if !videoOK { videoLost() }
     }
 
-    public mutating func drive(from id: ClientID, throttle: Double, turn: Double, now: Instant) -> DriveInputResult {
+    public mutating func drive(
+        from id: ClientID, throttle: Double, turn: Double, refreshOnly: Bool = false, now: Instant
+    ) -> DriveInputResult {
         guard id == driver, driver != nil else { return .notDriver }
         if eStopped {
             // Only a neutral drive re-arms; anything else may be input from before the stop.
-            guard throttle == 0 && turn == 0 else { return .eStopped }
+            guard !refreshOnly && throttle == 0 && turn == 0 else { return .eStopped }
             eStopped = false
         }
         guard videoOK else {
             zeroDriveTarget()
             return .videoRequired
+        }
+        if refreshOnly {
+            guard let lastDriveInput, now - lastDriveInput < limits.driveTimeout,
+                target.throttle == 0, throttle == 0, target.turn * turn > 0 else { return .expired }
         }
         let t = throttle.isFinite ? throttle.clamped(to: -1...1) : 0
         let r = turn.isFinite ? turn.clamped(to: -1...1) : 0
@@ -139,13 +147,19 @@ public struct DriveSafety: Sendable {
 
     /// Pole stop is always accepted from the driver. Up/down are refused while E-STOP is latched
     /// or (with `requireVideo`) while the driver's video is down.
-    public mutating func pole(from id: ClientID, action: PoleAction, now: Instant) -> DriveInputResult {
+    public mutating func pole(
+        from id: ClientID, action: PoleAction, refreshOnly: Bool = false, now: Instant
+    ) -> DriveInputResult {
         guard id == driver, driver != nil else { return .notDriver }
         if action != .stop {
             if eStopped { return .eStopped }
             guard videoOK else {
                 stopPoleTarget()
                 return .videoRequired
+            }
+            if refreshOnly {
+                guard let lastPoleInput, now - lastPoleInput < limits.poleTimeout,
+                    poleTarget == action else { return .expired }
             }
         }
         poleTarget = action
