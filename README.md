@@ -27,6 +27,10 @@ In the simulator the app uses a simulated robot and a test pattern instead of th
 default because the simulator's voice-processing unit tends to crash the app; try it with
 `make run-sim SIM_ARGS="-SimulatorAudio YES"`.
 
+To test the driver controls, run `make dev-server` and open `http://localhost:8080`.
+Before connecting, run [the controls test](scripts/test-controls.js) in the browser console.
+It drives the simulated robot and pauses the tab for 750 ms to test the watchdogs.
+
 The Xcode project is generated and not checked in. Edit `project.yml` instead.
 
 ### On a device

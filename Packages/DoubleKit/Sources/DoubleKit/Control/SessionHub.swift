@@ -334,12 +334,12 @@ public actor SessionHub {
         case .drive(let throttle, let turn, let refreshOnly):
             guard checkDriver(id), checkRobot(id) else { return nil }
             let result = await driveLoop.drive(from: id, throttle: throttle, turn: turn, refreshOnly: refreshOnly)
-            if refreshOnly && result != .accepted { reportExpiredMotion(to: id) }
+            if result == .expired { reportExpiredMotion(to: id) }
             eventSink.yield(.driveInput(DriveInput(from: id, throttle: throttle, turn: turn, result: result)))
         case .pole(let action, let refreshOnly):
             guard checkDriver(id), checkRobot(id) else { return nil }
             let result = await driveLoop.pole(from: id, action: action, refreshOnly: refreshOnly)
-            if refreshOnly && result != .accepted { reportExpiredMotion(to: id) }
+            if result == .expired { reportExpiredMotion(to: id) }
         case .kickstand(let action):
             guard checkDriver(id), checkRobot(id) else { return nil }
             await kickstand(action)
@@ -533,7 +533,7 @@ public actor SessionHub {
     }
 
     private func reportExpiredMotion(to id: ClientID) {
-        sendRateLimited(.motionExpired, "Automatic motion stopped. Tap again to resume.", to: id)
+        sendRateLimited(.motionExpired, "Motion timed out.", to: id)
     }
 
     private func sendRateLimited(_ code: ErrorCode, _ text: String, to id: ClientID) {

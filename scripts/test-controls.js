@@ -28,8 +28,11 @@
   const height = () => get('st-pole').querySelector('.v').textContent;
   let nextPointerId = 1;
   function tap(button, pointerId = nextPointerId++) {
+    const r = button.getBoundingClientRect();
     for (const type of ['pointerdown', 'pointerup', 'lostpointercapture']) {
-      button.dispatchEvent(new PointerEvent(type, { pointerId, pointerType: 'touch' }));
+      button.dispatchEvent(new PointerEvent(type, {
+        pointerId, pointerType: 'touch', clientX: r.x + r.width / 2, clientY: r.y + r.height / 2,
+      }));
     }
   }
   function tapArrow(button) {
@@ -48,7 +51,7 @@
     await wait(500);
     check(drive().throttle === 0 && pressed(left), 'Left turn must stay in place');
     check(drive().refreshOnly && drive().turn < 0, 'Rotation must refresh without restarting');
-    tapArrow(right);
+    tap(right);  // A second finger can reverse without a synthetic click.
     await until(() => drive()?.turn > 0, 'No right turn');
     check(drive().throttle === 0 && pressed(right) && !pressed(left), 'Wrong direction selected');
     right.dispatchEvent(new PointerEvent('pointerdown', { isPrimary: false }));
@@ -76,6 +79,14 @@
     check(pole() === 'up', 'Releasing pointer capture must not cancel full travel');
     tap(down);
     check(pole() === 'stop', 'Tap must cancel pole travel');
+
+    tap(up);
+    up.dispatchEvent(new PointerEvent('pointerdown', hold));
+    await wait(240);
+    check(messages.findLast(m => m.type === 'pole').refreshOnly, 'A slow second tap sent a new start');
+    up.dispatchEvent(new PointerEvent('pointerup', hold));
+    down.click();
+    check(pole() === 'stop', 'Keyboard activation must stop automatic travel without reversing');
 
     left.click();
     tap(up);
@@ -116,8 +127,11 @@
     right.click();
     tap(up);
     tap(up);
-    left.dispatchEvent(new PointerEvent('pointerdown'));
+    const r = left.getBoundingClientRect();
+    const press = { pointerId: 23, clientX: r.x + 10, clientY: r.y + 10 };
+    left.dispatchEvent(new PointerEvent('pointerdown', press));
     get('btn-estop').click();
+    left.dispatchEvent(new PointerEvent('pointerup', press));
     left.dispatchEvent(new MouseEvent('click', { detail: 1 }));
     check(!pressed(left), 'A press that began before E-STOP must not start rotation');
     right.click();

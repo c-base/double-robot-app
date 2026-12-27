@@ -403,7 +403,7 @@ function onReplaced() {
 }
 
 function handleError(m) {
-  if (m.code === 'motion_expired') controls.halt();
+  if (m.code === 'motion_expired') controls.motionExpired();
   if (m.code === 'bad_code') {
     promptForCode();
     return;

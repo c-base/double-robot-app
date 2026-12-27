@@ -157,15 +157,25 @@ import Testing
     @Test func delayedRefreshCannotRestartMotionAfterWatchdogStop() async throws {
         let hub = await makeHub()
         let (driver, reader, _) = try await joined(hub, key: "d")
+        let rotate = #"{"type":"drive","throttle":0,"turn":-1,"refreshOnly":true}"#
+        let raise = #"{"type":"pole","action":"up","refreshOnly":true}"#
         driver.receive(driveJSON(0, -1))
         driver.receive(#"{"type":"pole","action":"up"}"#)
         try await eventually { await robot.lastDrive.turn < 0 }
         try await eventually { await robot.poleActions.last == .up }
+        // Timely repeats keep both motions active beyond their original deadlines.
+        for _ in 0..<7 {
+            try await Task.sleep(for: .milliseconds(100))
+            driver.receive(rotate)
+            driver.receive(raise)
+        }
+        #expect(await robot.lastDrive.turn < 0)
+        #expect(await robot.poleActions.last == .up)
         try await eventually { await robot.lastDrive.turn == 0 }
         try await eventually { await robot.poleActions.last == .stop }
 
-        driver.receive(#"{"type":"drive","throttle":0,"turn":-1,"refreshOnly":true}"#)
-        driver.receive(#"{"type":"pole","action":"up","refreshOnly":true}"#)
+        driver.receive(rotate)
+        driver.receive(raise)
         #expect(try await reader.next("error")["code"] as? String == "motion_expired")
         try await Task.sleep(for: .milliseconds(100))
         #expect(await robot.lastDrive.turn == 0)

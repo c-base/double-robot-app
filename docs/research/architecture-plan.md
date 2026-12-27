@@ -314,9 +314,9 @@ The robot accepts drive and pole commands without video in this mode. Changing m
 | `takeControl` / `releaseControl` | — | |
 | `ping` | `t:number` | 1 Hz; server replies `pong` with the same `t` (browser shows RTT); also the server's liveness signal |
 
-After the first command, automatic rotation and pole travel send `refreshOnly: true`.
+After the first command, automatic rotation and all pole moves send `refreshOnly: true`.
 The server accepts these repeats only while the same motion is active and its watchdog has
-not expired. A rejected repeat returns `motion_expired` so the driver can start again.
+not expired. A repeat that arrives after the watchdog stops motion returns `motion_expired`.
 
 **Server → client**
 
@@ -821,7 +821,9 @@ async function startRTC() {
   - 1 = Stand (retract kickstand), 2 = Park (deploy kickstand)
 - **Joystick**: on-screen, pointer events with `setPointerCapture`, `touch-action: none`.
 - **Loop**: `setInterval(50 ms)` sends `drive` while input ≠ 0, then one zero.
-- **Pole buttons**: repeat `pole` every 200 ms while held, `stop` on `pointerup`/`pointercancel`.
+- The rotation arrows toggle a turn in place. Manual steering cancels the turn.
+- The pole buttons repeat `pole` every 200 ms. Release or cancel to stop. After a double-tap,
+  repeats continue until the pole reaches the limit, the driver taps either button or 15 seconds pass.
 - **Reset**: on `blur`/`visibilitychange`, clear keys and send zero.
 - **Viewers**: controls are disabled and a "Take control" button is shown.
 - **Liveness**: `ping` every 1 s.
