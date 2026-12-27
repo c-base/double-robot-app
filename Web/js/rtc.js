@@ -134,7 +134,6 @@ export class RtcSession {
     this.#pc = pc;
     this.#pendingRemoteIce = [];
     this.#pendingLocalIce = [];
-    this.#offerSent = false;
     const remote = new MediaStream();
     this.#onRemoteStream(remote);
     this.#state('negotiating');
@@ -228,7 +227,8 @@ export class RtcSession {
   /** Returns true when a server reply belongs to an older offer. */
   #isStaleReply() {
     this.#outstandingOffers = Math.max(0, this.#outstandingOffers - 1);
-    return this.#outstandingOffers > 0;
+    // A reply can arrive after closing the old peer but before sending its replacement offer.
+    return !this.#offerSent || this.#outstandingOffers > 0;
   }
 
   async handleAnswer(sdp) {
@@ -298,6 +298,7 @@ export class RtcSession {
     this.#gen++;
     const pc = this.#pc;
     this.#pc = null;
+    this.#offerSent = false;
     this.#pendingRemoteIce = [];
     this.#pendingLocalIce = [];
     if (pc) {

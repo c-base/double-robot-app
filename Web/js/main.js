@@ -229,6 +229,8 @@ function handleMessage(m) {
     case 'welcome': {
       const congressMode = m.status?.session?.congressMode === true;
       const audioEnabled = !congressMode || m.status.session.audioEnabled === true;
+      // If Connect beat /mode, no checkbox was available to override the normal call default.
+      if (!congressMode && state.congressMode === null) els.inSendMic.checked = state.canCapture;
       if (!audioEnabled) stopMicrophone();
       if (congressMode) {
         stopCamera({ reconnecting: true });
