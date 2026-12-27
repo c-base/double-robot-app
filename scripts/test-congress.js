@@ -75,6 +75,16 @@
     check(!remote.getVideoTracks().length, 'Robot sent video');
     if (!audioEnabled) {
       check(!requestedAudio && !offeredAudio && !remote.getAudioTracks().length, 'Camera enabled audio');
+      // The iPad still owns the original camera peer if a replacement offer never reaches it.
+      await waitFor(() => window.__double.state.status.session.mediaPeers === 1, 'No camera slot on the iPad');
+      const createOffer = RTCPeerConnection.prototype.createOffer;
+      try {
+        RTCPeerConnection.prototype.createOffer = async () => { throw new Error('Simulated camera restart failure'); };
+        await window.__double.rtc.start(local(), false);
+        check(window.__double.state.media === 'reconnecting', 'Camera restart did not schedule a retry');
+      } finally {
+        RTCPeerConnection.prototype.createOffer = createOffer;
+      }
       get('share-camera').click();
       await waitFor(() => camera.readyState === 'ended' && window.__double.state.media === 'idle' &&
         window.__double.state.status.session.mediaPeers === 0, 'Camera peer did not close');

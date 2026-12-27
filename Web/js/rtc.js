@@ -76,6 +76,8 @@ export class RtcSession {
   #pendingRemoteIce = [];
   #pendingLocalIce = [];
   #offerSent = false;
+  // The iPad can still have a peer after a local restart fails before sending its offer.
+  #mediaRequested = false;
   #restartTimer = 0;
   #offerFailures = 0;
   #answerTimer = 0;
@@ -103,6 +105,7 @@ export class RtcSession {
     this.#congressMode = congressMode;
     this.#iceServers = Array.isArray(iceServers) ? iceServers : [];
     this.#outstandingOffers = 0;
+    this.#mediaRequested = false;
     this.#offerFailures = 0;
   }
 
@@ -110,11 +113,12 @@ export class RtcSession {
   async start(localStream, audioEnabled = this.#audioEnabled) {
     this.#audioEnabled = audioEnabled;
     this.#localStream = localStream ?? null;
-    const hadPeer = !!this.#pc;
     this.close();
     if (!audioEnabled && !localStream?.getVideoTracks().some((t) => t.readyState === 'live')) {
       // Text-only sessions need no peer. Release a previous camera's slot on the iPad.
-      if (hadPeer) this.#send({ type: 'stopMedia' });
+      if (this.#mediaRequested) this.#send({ type: 'stopMedia' });
+      this.#mediaRequested = false;
+      this.#offerFailures = 0;
       this.#state('idle');
       return;
     }
@@ -196,6 +200,7 @@ export class RtcSession {
         return;
       }
       this.#offerSent = true;
+      this.#mediaRequested = true;
       this.#outstandingOffers++;
       this.#answerTimer = setTimeout(() => {
         if (gen !== this.#gen || pc.signalingState !== 'have-local-offer') return;
