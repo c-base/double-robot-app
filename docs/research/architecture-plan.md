@@ -836,7 +836,8 @@ async function startRTC() {
   Each robot status packet advances `poleSample`, including retransmissions. The browser
   requires matching limit reports at least one poll interval apart by the iPad's timestamps.
   Both reports must follow the reply to a ping sent after a driver change or movement away
-  from that limit, so queued reports cannot stop a reversal.
+  from that limit. The final report must follow a ping sent at least three seconds after
+  the change. This allows for the SDK's 12 sends at 250 ms intervals if a poll is missed.
 - On blur or when the page becomes hidden, stop motion and keep tracking held steering
   controls until release, even if E-STOP arrives later. If the browser missed a release,
   press and release that same key or the joystick again to re-arm.

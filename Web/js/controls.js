@@ -24,6 +24,7 @@ const TAP_MS = 300;
 const POLE_TRAVEL_MS = 15000;      // Stop even if the robot never reports the limit.
 const POLE_TIMEOUT_MS = 600;       // HubTimings.poleTimeout
 const HEIGHT_POLL_MS = 1000;       // RobotLink.statusPollInterval
+const STATUS_RETRY_MS = 3000;      // DRSession defaults: 12 sends at 250 ms intervals
 export const NORMAL_SCALE = 0.6;
 export const BOOST_SCALE = 1.0;
 
@@ -219,8 +220,10 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     } else if (limit?.dir !== dir) {
       limit = { dir, firstAt: statusAt, confirmed: false };
     } else {
-      // Use the iPad's timestamps so a network delay cannot space out duplicate reports.
-      limit.confirmed = statusAt - limit.firstAt >= HEIGHT_POLL_MS;
+      // Retries can span multiple polls. The final report must follow the retry window,
+      // and the iPad's timestamps keep network delay from spacing out duplicates.
+      limit.confirmed = confirmedAt - lastPoleStop[opposite] >= STATUS_RETRY_MS &&
+        statusAt - limit.firstAt >= HEIGHT_POLL_MS;
     }
   }
 

@@ -306,6 +306,13 @@
       reportLimit();
       await wait(20);
       check(pole() === 'down', 'Network delay made duplicates look like separate polls');
+      // One missed poll can leave only retries of the old packet, even a second apart.
+      for (let i = 0; i < 4; i++) {
+        oldLimit.ts += 250;
+        reportLimit();
+        await wait(0);
+      }
+      check(pole() === 'down', 'A burst of stale retries stopped travel');
     } finally {
       driverSocket.onmessage = onMessage;
     }
