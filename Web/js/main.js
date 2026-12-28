@@ -643,7 +643,8 @@ function wire() {
     if (event.target === els.displayText) els.displayText.blur();
     resumeKeyboard();
   });
-  els.displayText.addEventListener('focus', () => controls.halt({ clearInputs: true }));
+  // Keep tracking held controls until their release, even while typing.
+  els.displayText.addEventListener('focus', () => controls.halt());
   els.displayText.addEventListener('blur', () => update({}));
   els.messageForm.addEventListener('submit', (e) => {
     e.preventDefault();

@@ -160,6 +160,10 @@
       await until(() => window.__double.state.needsNeutral, 'Viewer E-STOP did not require release');
       check(drive().stopId == null, 'The driver acknowledged E-STOP with a key still held');
       const stopped = messages.length;
+      if (!get('congress').hidden) {
+        get('display-text').focus();
+        check(drive().stopId == null, 'Editing a message cleared the held W key');
+      }
       tap(up);
       tap(up);
       up.click();
@@ -183,6 +187,11 @@
       }));
       key('keyup', 'KeyW');
       check(drive().stopId == null, 'A finger on the centered joystick re-armed motion');
+      if (!get('congress').hidden) {
+        get('display-text').focus();
+        left.click();
+        check(!pressed(left) && drive().stopId == null, 'Editing a message released the joystick');
+      }
       stick.dispatchEvent(new PointerEvent('pointerup', { pointerId: 99 }));
       check(drive().stopId != null, 'Release did not acknowledge the viewer E-STOP');
       tap(up);
