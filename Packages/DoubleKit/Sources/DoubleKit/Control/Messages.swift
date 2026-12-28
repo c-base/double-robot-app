@@ -231,10 +231,12 @@ public struct SessionSummary: Sendable, Equatable, Codable {
     public var congressMode: Bool
     public var audioEnabled: Bool
     public var requireVideo: Bool
+    public var driverVideoConnected: Bool
 
     public init(
         driverId: ClientID? = nil, clients: Int = 0, mediaPeers: Int = 0,
-        congressMode: Bool = false, audioEnabled: Bool = true, requireVideo: Bool = false
+        congressMode: Bool = false, audioEnabled: Bool = true, requireVideo: Bool = false,
+        driverVideoConnected: Bool = false
     ) {
         self.driverId = driverId
         self.clients = clients
@@ -242,9 +244,12 @@ public struct SessionSummary: Sendable, Equatable, Codable {
         self.congressMode = congressMode
         self.audioEnabled = audioEnabled
         self.requireVideo = requireVideo
+        self.driverVideoConnected = driverVideoConnected
     }
 
-    private enum CodingKeys: String, CodingKey { case driverId, clients, mediaPeers, congressMode, audioEnabled, requireVideo }
+    private enum CodingKeys: String, CodingKey {
+        case driverId, clients, mediaPeers, congressMode, audioEnabled, requireVideo, driverVideoConnected
+    }
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -254,6 +259,7 @@ public struct SessionSummary: Sendable, Equatable, Codable {
         try c.encode(congressMode, forKey: .congressMode)
         try c.encode(audioEnabled, forKey: .audioEnabled)
         try c.encode(requireVideo, forKey: .requireVideo)
+        try c.encode(driverVideoConnected, forKey: .driverVideoConnected)
     }
 }
 

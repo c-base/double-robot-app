@@ -140,9 +140,10 @@ function update(patch) {
         statusAt: state.status?.ts,
         confirmedAt: state.confirmedAt,
         driveTimeoutMs: state.limits?.driveTimeoutMs ?? 400,
-        // A connected peer can carry audio without showing the robot camera.
+        // Either peer can connect first. Wait for the iPad's drive gate and a local frame.
         autoReady: state.status?.session?.requireVideo === false ||
-          (state.media === 'connected' && state.hasRemoteVideo && stall.hasCurrentFrame),
+          (state.status?.session?.driverId === state.clientId && state.status?.session?.driverVideoConnected &&
+            state.media === 'connected' && state.hasRemoteVideo && stall.hasCurrentFrame),
         robot: state.status?.robot?.connected === true,
         keyboardPaused: state.keyboardPaused,
         stalled: !state.congressMode && state.videoStalled,

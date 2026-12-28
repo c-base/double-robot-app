@@ -333,7 +333,7 @@ cannot clear that stop. Older clients that omit `ackStops` still re-arm with a n
 | `answer` | `sdp:string` |
 | `ice` | same shape as the client's |
 | `role` | `role, driverId:string\|null, driverName?:string, reason:"joined"\|"takeover"\|"released"\|"reclaimed"\|"left"` |
-| `status` | `robot:{connected:bool, battery:number\|null (0–1), charging:bool, fullyCharged:bool, kickstand:"unknown"\|"deployed"\|"retracted"\|"deploying"\|"retracting", poleHeight:number\|null (0–1), poleSample?:number, firmware?:string, serial?:string}, ipad:{battery:number, charging:bool, thermal:"nominal"\|"fair"\|"serious"\|"critical"}, session:{driverId:string\|null, clients:number, mediaPeers:number, congressMode:bool, audioEnabled:bool, requireVideo:bool}, ts:number` (2 Hz and on change) |
+| `status` | `robot:{connected:bool, battery:number\|null (0–1), charging:bool, fullyCharged:bool, kickstand:"unknown"\|"deployed"\|"retracted"\|"deploying"\|"retracting", poleHeight:number\|null (0–1), poleSample?:number, firmware?:string, serial?:string}, ipad:{battery:number, charging:bool, thermal:"nominal"\|"fair"\|"serious"\|"critical"}, session:{driverId:string\|null, clients:number, mediaPeers:number, congressMode:bool, audioEnabled:bool, requireVideo:bool, driverVideoConnected:bool}, ts:number` (2 Hz and on change) |
 | `pong` | `t:number` |
 | `estop` | `stopId:number, by:string` (client id, or `"local-ipad"` for the iPad), `byName?:string`. Someone sent `stop` (or pressed the iPad's E-STOP). The browser halts all input loops like on blur, shows "E-STOP by X", and drives again only after its input has returned to neutral; it sends one neutral `drive` to re-arm |
 | `error` | `code:"bad_code"\|"bad_message"\|"not_driver"\|"media_full"\|"media_unavailable"\|"robot_disconnected"\|"takeover_disabled"\|"offer_failed"\|"motion_expired", message:string, motionId?:number` |
@@ -843,8 +843,9 @@ async function startRTC() {
   selection in the browser. Video recovery alone cannot resume a turn.
 - If another disconnect interrupts the restart command, the hub may still identify
   the original turn. The tab can retry that turn only within its original deadline.
-- When video is required, rotation and automatic pole travel wait for the first frame
-  after each connection. A connected audio channel alone cannot enable them.
+- When video is required, rotation and automatic pole travel wait for both the first frame
+  after each connection and the iPad’s `driverVideoConnected` status. Either can arrive
+  first. A connected audio channel alone cannot enable them.
 - The pole buttons repeat `pole` every 200 ms. Release or cancel to stop. After a double-tap,
   repeats continue until the pole reaches the limit, the driver taps either button or 15 seconds pass.
   Each robot status packet advances `poleSample`, including retransmissions. The browser

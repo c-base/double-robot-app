@@ -22,12 +22,23 @@
   let driver;
   let blockedSocket;
   let dropResume = false;
+  let holdReady = false;
+  let readyStatus;
   let offline = false;
   WebSocket.prototype.send = function (data) {
     const m = JSON.parse(data);
     if (m.type === 'join' && m.clientKey === state.clientKey) {
       if (offline) return this.close();
       driver = this;
+      if (holdReady) {
+        const receive = this.onmessage;
+        this.onmessage = event => {
+          const message = JSON.parse(event.data);
+          if (holdReady && message.type === 'status' && message.session.driverVideoConnected) {
+            readyStatus = event;
+          } else receive.call(this, event);
+        };
+      }
     }
     if (this === driver && dropResume && m.resumeFrom != null) {
       dropResume = false;
@@ -152,6 +163,21 @@
     }
 
     if (state.status.session.requireVideo) {
+      // Reverse the first test's ordering. Frames arrive before the iPad confirms video.
+      commands.length = 0;
+      left.click();
+      await until(turning, 'No rotation before delayed iPad status');
+      holdReady = true;
+      await disconnect();
+      await until(() => readyStatus && state.media === 'connected' && video.videoWidth && !state.videoStalled,
+        'No video or driver status on reconnect');
+      await wait(300);
+      check(!commands.some(m => m.turn), 'Rotation resumed before the iPad confirmed video');
+      holdReady = false;
+      driver.onmessage(readyStatus);
+      await until(turning, 'Rotation did not resume after the iPad confirmed video');
+      left.click();
+
       // When both links go silent, the frame timeout fires before the missing-pong timeout.
       const current = state.clientId;
       const lastPing = state.confirmedAt;

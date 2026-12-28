@@ -202,7 +202,8 @@ public actor SessionHub {
                 mediaPeers: connections.values.count { $0.countsAsMediaPeer },
                 congressMode: config.congressMode,
                 audioEnabled: config.audioEnabled,
-                requireVideo: Self.driveLimits(config: config, timings: timings, hasMedia: media != nil).requireVideo
+                requireVideo: Self.driveLimits(config: config, timings: timings, hasMedia: media != nil).requireVideo,
+                driverVideoConnected: roster.driverID.flatMap { connections[$0]?.mediaState } == .connected
             ),
             ts: (Date().timeIntervalSince1970 * 1000).rounded()
         )
@@ -357,20 +358,19 @@ public actor SessionHub {
                     reportExpiredMotion(motionId, to: id)
                     return nil
                 }
-                lastRotation = nil
             }
             let previousStop = stopID
             let result = await driveLoop.drive(from: id, throttle: throttle, turn: turn, refreshOnly: refreshOnly)
             if roster.driverID == id, previousStop == stopID {
-                // An old socket can drain late repeats and a tagged video pause before reclaim.
-                // Neither renews the turn. An ordinary neutral command always cancels it.
-                let sameTurn = lastRotation?.client == id && lastRotation?.motion == motionId && throttle == 0
-                let delayedRepeat = refreshOnly && (result == .expired || result == .videoRequired)
-                let keepDeadline = sameTurn && (delayedRepeat || turn == 0)
+                // A tagged pause and rejected repeats leave the original deadline intact,
+                // including repeats queued before the iPad's peer reports connected.
+                let taggedPause = throttle == 0 && turn == 0 && lastRotation?.client == id && lastRotation?.motion == motionId
+                let delayedRepeat = refreshOnly && throttle == 0 && turn != 0 && (result == .expired || result == .videoRequired)
+                let waitingForVideo = resumeFrom != nil && result == .videoRequired
                 if result == .accepted, let motionId, throttle == 0, turn != 0,
                    robotStatus.connected, robotStatus.kickstand == .retracted {
                     lastRotation = (id, motionId, turn, receivedAt + timings.rotationResumeWindow)
-                } else if !keepDeadline {
+                } else if !taggedPause && !delayedRepeat && !waitingForVideo {
                     lastRotation = nil
                 }
             }
@@ -691,9 +691,9 @@ public actor SessionHub {
         case .peerState(let client, let state):
             guard connections[client] != nil else { return }
             connections[client]?.mediaState = state
+            await driveLoop.updateMedia(state, for: client)
             emitClients()
             broadcastStatus(force: false)
-            await driveLoop.updateMedia(state, for: client)
         }
     }
 

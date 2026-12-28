@@ -444,6 +444,42 @@ import Testing
         await hub.stop()
     }
 
+    @Test(arguments: [true, false])
+    func rotationResumeWaitsForDriverVideo(browserReadyFirst: Bool) async throws {
+        let media = FakeMedia()
+        let hub = await makeHub(media: media, config: HubConfig(requireCode: false, requireVideoForDriving: true))
+        let (driver, _, first) = try await joined(hub, key: "spinner")
+        let id = ClientID(try #require(first["clientId"] as? String))
+        media.emit(.peerState(id, .connected))
+        try await eventually { await hub.clients().first?.mediaState == .connected }
+        driver.receive(#"{"type":"drive","throttle":0,"turn":-1,"motionId":73}"#)
+        try await eventually { await robot.lastDrive.turn < 0 }
+        driver.drop()
+        try await eventually { await hub.driverID == nil }
+        let (next, reader, welcome) = try await joined(hub, key: "spinner")
+        let nextID = ClientID(try #require(welcome["clientId"] as? String))
+        let status = try #require(welcome["status"] as? JSONObject)
+        #expect((status["session"] as? JSONObject)?["driverVideoConnected"] as? Bool == false)
+        let restart = #"{"type":"drive","throttle":0,"turn":-1,"motionId":74,"resumeFrom":73}"#
+        if browserReadyFirst {
+            next.receive(restart)
+            next.receive(#"{"type":"drive","throttle":0,"turn":-1,"motionId":74,"refreshOnly":true}"#)
+            next.receive(#"{"type":"ping","t":1}"#)
+            _ = try await reader.next("pong")
+            #expect(await robot.lastDrive.turn == 0)
+        }
+        media.emit(.peerState(nextID, .connected))
+        try await eventually {
+            reader.all("status").contains {
+                ($0["session"] as? JSONObject)?["driverVideoConnected"] as? Bool == true
+            }
+        }
+        #expect(await robot.lastDrive.turn == 0)
+        next.receive(restart)
+        try await eventually { await robot.lastDrive.turn < 0 }
+        await hub.stop()
+    }
+
     @Test func delayedRotationResumeExpiresOnTheIPad() async throws {
         var timings = HubTimings.fast
         timings.rotationResumeWindow = .milliseconds(500)
