@@ -174,6 +174,9 @@
       key('keydown', 'ArrowUp');
       key('keyup', 'ArrowUp');
       check(drive().stopId == null, 'Releasing ArrowUp cleared the held W key');
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+      check(drive().stopId == null, 'Window blur cleared the held W key');
       tap(up);
       tap(up);
       await wait(250);
@@ -185,14 +188,22 @@
       stick.dispatchEvent(new PointerEvent('pointerdown', {
         pointerId: 99, clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2,
       }));
+      // If the original keyup was lost while unfocused, tapping the same key recovers.
+      key('keydown', 'KeyW');
       key('keyup', 'KeyW');
       check(drive().stopId == null, 'A finger on the centered joystick re-armed motion');
+      window.dispatchEvent(new Event('blur'));
+      stick.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 99 }));
+      window.dispatchEvent(new Event('focus'));
+      left.click();
+      check(!pressed(left) && drive().stopId == null, 'Window blur released the joystick');
       if (!get('congress').hidden) {
         get('display-text').focus();
         left.click();
         check(!pressed(left) && drive().stopId == null, 'Editing a message released the joystick');
       }
-      stick.dispatchEvent(new PointerEvent('pointerup', { pointerId: 99 }));
+      // The old release never reached the page. A new joystick tap must not steer.
+      tap(stick, 100);
       check(drive().stopId != null, 'Release did not acknowledge the viewer E-STOP');
       tap(up);
       tap(up);

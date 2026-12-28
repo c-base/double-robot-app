@@ -380,7 +380,7 @@ export function createUI(els) {
     els.estopBanner.hidden = !show;
     if (!show) return;
     const text = held
-      ? `E-STOP by ${e.who}. Release the controls to re-arm.`
+      ? `E-STOP by ${e.who}. Release the controls. If already released, tap the same controls again.`
       : driver ? `E-STOP by ${e.who}. The robot stopped; drive again when ready.`
         : `E-STOP by ${e.who}. The robot stopped.`;
     if (els.estopBanner.textContent !== text) els.estopBanner.textContent = text;

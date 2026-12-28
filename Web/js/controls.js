@@ -195,9 +195,13 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     setRotation(0);
     lastTap = null;
     if (clearInputs) {
-      keys.clear();
       shiftHeld = false;
-      releaseJoystick();
+      // Losing focus stops motion, but cannot acknowledge a latched stop.
+      // Keep listening for release, including a fresh tap if the browser missed it.
+      if (!rearmPending) {
+        keys.clear();
+        releaseJoystick();
+      }
     }
     setNeedsNeutral(true);
     stopPole();
@@ -446,8 +450,9 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   }
 
   els.joystick.addEventListener('pointerdown', (e) => {
-    // One finger owns the stick; extra fingers (multi-touch) are ignored.
-    if (joy.pointerId !== null || e.button > 0) return;
+    if (e.button > 0) return;
+    // A fresh press can replace a lost pointer only while motion is blocked.
+    if (joy.pointerId !== null && (!rearmPending || els.joystick.hasPointerCapture(joy.pointerId))) return;
     focused = true;
     if (!canDrive()) return;
     e.preventDefault();
@@ -462,9 +467,13 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   els.joystick.addEventListener('pointermove', (e) => {
     if (e.pointerId === joy.pointerId) updateJoystick(e);
   });
-  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  // Capture can be lost when switching windows. A release may then land outside the stick.
+  window.addEventListener('pointerup', (e) => {
+    if (e.pointerId === joy.pointerId) releaseJoystick();
+  }, true);
+  for (const type of ['pointercancel', 'lostpointercapture']) {
     els.joystick.addEventListener(type, (e) => {
-      if (e.pointerId === joy.pointerId) releaseJoystick();
+      if (!rearmPending && e.pointerId === joy.pointerId) releaseJoystick();
     });
   }
   els.joystick.addEventListener('contextmenu', (e) => e.preventDefault());

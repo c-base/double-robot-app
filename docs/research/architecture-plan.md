@@ -834,7 +834,9 @@ async function startRTC() {
   Each fresh height reading advances `poleSample`. After a driver change or reversal, the browser
   waits at least one poll interval before trusting a limit. The reading must also follow
   the reply to a ping sent after the change, so queued reports cannot stop a reversal.
-- **Reset**: on `blur`/`visibilitychange`, clear keys and send zero.
+- On blur or when the page becomes hidden, stop motion. While E-STOP or Park is latched,
+  keep tracking held steering controls until release. If the browser missed a release,
+  press and release that same key or the joystick again to re-arm.
 - **Viewers**: controls are disabled and a "Take control" button is shown.
 - **Liveness**: `ping` every 1 s.
 
