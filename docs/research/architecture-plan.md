@@ -837,7 +837,8 @@ async function startRTC() {
   requires matching limit reports at least one poll interval apart by the iPad's timestamps.
   Both reports must follow the reply to a ping sent after a driver change or movement away
   from that limit. The final report must follow a ping sent at least three seconds after
-  the change. This allows for the SDK's 12 sends at 250 ms intervals if a poll is missed.
+  the browser receives that first reply. This leaves time for the SDK's 12 sends at
+  250 ms intervals even if the move waited in the browser's outgoing queue.
 - On blur or when the page becomes hidden, stop motion and keep tracking held steering
   controls until release, even if E-STOP arrives later. If the browser missed a release,
   press and release that same key or the joystick again to re-arm.

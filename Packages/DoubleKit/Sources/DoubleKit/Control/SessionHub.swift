@@ -338,7 +338,10 @@ public actor SessionHub {
             guard checkDriver(id) else { return nil }
             // A neutral command queued before E-STOP must not re-arm a later reversal.
             if let pending = connections[id]?.pendingStopID {
-                guard stopId == pending, !refreshOnly, throttle == 0, turn == 0 else { return nil }
+                guard stopId == pending, !refreshOnly, throttle == 0, turn == 0 else {
+                    eventSink.yield(.driveInput(DriveInput(from: id, throttle: throttle, turn: turn, result: .eStopped)))
+                    return nil
+                }
                 // The robot can disconnect between the stop and its acknowledgement.
                 connections[id]?.pendingStopID = nil
             } else if !checkRobot(id) { return nil }

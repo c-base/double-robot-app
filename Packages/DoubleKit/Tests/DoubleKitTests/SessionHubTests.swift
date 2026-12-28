@@ -245,6 +245,16 @@ import Testing
         driver.receive(#"{"type":"drive","throttle":0,"turn":0,"stopId":\#(id)}"#)
         driver.receive(driveJSON(0, 1))
         try await eventually { await robot.lastDrive.turn > 0 }
+
+        // The iPad HUD needs the reason each attempted reversal was blocked.
+        var reversals: [DriveInputResult] = []
+        for await event in hub.events {
+            if case .driveInput(let input) = event, input.turn == 1 {
+                reversals.append(input.result)
+                if input.result == .accepted { break }
+            }
+        }
+        #expect(reversals == [.eStopped, .eStopped, .accepted])
         await hub.stop()
     }
 

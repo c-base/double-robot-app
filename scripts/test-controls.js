@@ -137,11 +137,13 @@
     // A different driver moves away from the limit between two height reports.
     const { signalingURL } = await import('/js/signaling.js');
     const other = new WebSocket(signalingURL());
+    let heartbeat;
     try {
       await until(() => other.readyState === WebSocket.OPEN, 'Could not open a second connection');
       other.send(JSON.stringify({
         type: 'join', v: 1, code: get('in-code').value, clientKey: 'pole-test', wantControl: false,
       }));
+      heartbeat = setInterval(() => other.send(JSON.stringify({ type: 'ping', t: performance.now() })), 1000);
       other.send(JSON.stringify({ type: 'takeControl' }));
       await until(() => down.disabled, 'The second driver could not take control');
       other.send(JSON.stringify({ type: 'pole', action: 'up' }));
@@ -233,6 +235,7 @@
         check(drive().stopId != null, 'Release did not re-arm after blur with ' + input);
       }
     } finally {
+      clearInterval(heartbeat);
       other.close();
     }
 
@@ -279,20 +282,28 @@
 
     // A queued limit from before the move and one later retransmission are not two polls.
     const oldLimit = structuredClone(window.__double.state.status);
+    const outbound = [];
     driverSocket.onmessage = event => {
       if (JSON.parse(event.data).type !== 'status') onMessage.call(driverSocket, event);
     };
     try {
+      // The move and subsequent pings wait upstream before the connection recovers.
+      driverSocket.send = data => outbound.push(data);
       up.dispatchEvent(new PointerEvent('pointerdown', hold));
       await wait(500);
+      const move = outbound.splice(0);
       up.dispatchEvent(new PointerEvent('pointerup', hold));
       const released = performance.now();
+      await wait(900);
+      for (const data of move) WebSocket.prototype.send.call(driverSocket, data);
+      await wait(500);
+      delete driverSocket.send;
+      for (const data of outbound) driverSocket.send(data);
       const reportLimit = () => {
         oldLimit.robot.poleSample++;
         onMessage.call(driverSocket, new MessageEvent('message', { data: JSON.stringify(oldLimit) }));
       };
       reportLimit();
-      await wait(1100);
       await until(() => window.__double.state.confirmedAt > released, 'No pong after raising the pole');
       tap(down);
       tap(down);
@@ -313,7 +324,13 @@
         await wait(0);
       }
       check(pole() === 'down', 'A burst of stale retries stopped travel');
+      await until(() => window.__double.state.confirmedAt > released + 3000, 'No pong after recovery');
+      oldLimit.ts += 250;
+      reportLimit();
+      await wait(20);
+      check(pole() === 'down', 'Outbound delay consumed the retry window');
     } finally {
+      delete driverSocket.send;
       driverSocket.onmessage = onMessage;
     }
     await until(() => pole() === 'stop' && height() === '0%', 'Travel never reached the confirmed limit');

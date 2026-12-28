@@ -74,7 +74,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   let rearmPending = null;
   let pole = { dir: null, timer: 0, source: null };
   let lastTap = null;
-  const lastPoleStop = { up: -Infinity, down: -Infinity };
+  const lastPoleStop = { up: pendingStop(), down: pendingStop() };
   let limit = null;
 
   function setNeedsNeutral(v) {
@@ -211,18 +211,22 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   // ---------- Pole ----------
 
+  function pendingStop() {
+    return { sentAt: performance.now(), acknowledgedAt: null };
+  }
+
   function observeHeight({ poleHeight, confirmedAt, statusAt }) {
     const dir = poleHeight === 0 ? 'down' : poleHeight === 1 ? 'up' : null;
-    const opposite = dir === 'up' ? 'down' : 'up';
+    const opposite = lastPoleStop[dir === 'up' ? 'down' : 'up'];
     // Both readings must follow a pong for a ping sent after moving away from this limit.
-    if (!dir || !(confirmedAt > lastPoleStop[opposite])) {
+    if (!dir || opposite.acknowledgedAt === null) {
       limit = null;
     } else if (limit?.dir !== dir) {
       limit = { dir, firstAt: statusAt, confirmed: false };
     } else {
       // Retries can span multiple polls. The final report must follow the retry window,
       // and the iPad's timestamps keep network delay from spacing out duplicates.
-      limit.confirmed = confirmedAt - lastPoleStop[opposite] >= STATUS_RETRY_MS &&
+      limit.confirmed = confirmedAt - opposite.acknowledgedAt >= STATUS_RETRY_MS &&
         statusAt - limit.firstAt >= HEIGHT_POLL_MS;
     }
   }
@@ -256,7 +260,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   function stopPole(source, { silent = false } = {}) {
     if (!pole.dir) return;
     if (source !== undefined && pole.source !== source) return;
-    lastPoleStop[pole.dir] = performance.now();
+    lastPoleStop[pole.dir] = pendingStop();
     if (limit?.dir !== pole.dir) limit = null;
     clearInterval(pole.timer);
     els.poleUp.classList.remove('held');
@@ -492,8 +496,14 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     const before = canDrive();
     // The previous driver may have moved either way since the last height report.
     if (next.driver && next.connected && !(gate.driver && gate.connected)) {
-      lastPoleStop.up = lastPoleStop.down = performance.now();
+      lastPoleStop.up = pendingStop();
+      lastPoleStop.down = pendingStop();
       limit = null;
+    }
+    // The stop may have waited in the outgoing queue. Start timing retries only when
+    // the iPad has answered a ping sent behind it on the same socket.
+    for (const stop of Object.values(lastPoleStop)) {
+      if (next.confirmedAt > stop.sentAt) stop.acknowledgedAt ??= performance.now();
     }
     // The hub repeats cached heights between replies, including during missed polls.
     if (next.poleSample !== gate.poleSample || next.poleHeight !== gate.poleHeight) {
