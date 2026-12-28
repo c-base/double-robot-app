@@ -572,16 +572,24 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   .congress-head br { display: none; }
   #congress-status { margin-left: 10px; }
   #message-form {
-    margin-top: 4px; padding: 6px; gap: 6px;
+    margin-top: 4px; padding: 4px 6px; gap: 6px;
     grid-template-columns: auto minmax(0, 1fr); align-items: center;
   }
   #message-form label { font-size: 26px; }
   #display-text { padding: 8px; }
   .message-buttons { grid-column: 1 / -1; }
-  .congress #controls { grid-template-areas: "joy hint actions" "joy tools actions"; }
+  .congress #controls {
+    --joy: min(136px, 37vh, 22vw);
+    grid-template-areas: "joy hint actions" "joy tools actions";
+    padding-top: 0; row-gap: 2px;
+  }
+  /* Keep the message buttons visible on short phones. */
+  .congress .steering { grid-template-columns: var(--joy) 48px; align-items: center; }
+  .congress .joystick { grid-column: 1; grid-row: 1 / 3; }
+  .congress .toolbar { padding: 3px; }
   .congress .drive-hint {
     grid-area: hint; position: static; transform: none; justify-self: center;
-    max-width: 100%; padding: 3px 6px; white-space: normal; text-align: center;
+    max-width: 100%; padding: 2px 6px; white-space: normal; text-align: center; line-height: 1.15;
   }
   .congress #self-view { top: calc(var(--safe-t) + 50px); bottom: auto; right: calc(var(--safe-r) + 8px); width: 56px; max-height: 32px; }
 }

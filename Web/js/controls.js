@@ -27,12 +27,13 @@ const HEIGHT_POLL_MS = 1000;       // RobotLink.statusPollInterval
 export const NORMAL_SCALE = 0.6;
 export const BOOST_SCALE = 1.0;
 
-const KEYMAP = {
-  KeyW: 'fwd', ArrowUp: 'fwd',
-  KeyS: 'back', ArrowDown: 'back',
-  KeyA: 'left', ArrowLeft: 'left',
-  KeyD: 'right', ArrowRight: 'right',
+const DRIVE_KEYS = {
+  fwd: ['KeyW', 'ArrowUp'],
+  back: ['KeyS', 'ArrowDown'],
+  left: ['KeyA', 'ArrowLeft'],
+  right: ['KeyD', 'ArrowRight'],
 };
+const DRIVE_CODES = new Set(Object.values(DRIVE_KEYS).flat());
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const round3 = (v) => Math.round(v * 1000) / 1000 || 0;   // `|| 0` turns -0 into 0
@@ -49,7 +50,8 @@ function isTextField(el) {
  * @param onNeedsNeutral (boolean) => void, true while held input waits to be released
  */
 export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutral }) {
-  const keys = { fwd: false, back: false, left: false, right: false };
+  const keys = new Set();
+  const held = direction => DRIVE_KEYS[direction].some(code => keys.has(code));
   const joy = { pointerId: null, throttle: 0, turn: 0 };
   let shiftHeld = false;
   let boostToggle = false;
@@ -82,7 +84,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   }
 
   const canDrive = () => gate.connected && gate.driver && gate.robot && !gate.stalled && focused && visible;
-  const steeringReleased = () => joy.pointerId === null && !Object.values(keys).some(Boolean);
+  const steeringReleased = () => joy.pointerId === null && keys.size === 0;
   const boosting = () => shiftHeld || boostToggle;
 
   function setRotation(turn) {
@@ -137,8 +139,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   function rawInput() {
     if (rotation) return { throttle: 0, turn: rotation };
-    let throttle = (keys.fwd ? 1 : 0) - (keys.back ? 1 : 0);
-    let turn = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+    let throttle = Number(held('fwd')) - Number(held('back'));
+    let turn = Number(held('right')) - Number(held('left'));
     if (joy.pointerId !== null) {
       throttle += joy.throttle;
       turn += joy.turn;
@@ -193,7 +195,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     setRotation(0);
     lastTap = null;
     if (clearInputs) {
-      for (const k in keys) keys[k] = false;
+      keys.clear();
       shiftHeld = false;
       releaseJoystick();
     }
@@ -351,13 +353,12 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
       if (!e.repeat) eStop();
       return;
     }
-    const dir = KEYMAP[e.code];
-    if (dir) {
+    if (DRIVE_CODES.has(e.code)) {
       e.preventDefault();
       // The first keydown may have been in the message field before focus changed.
-      if (canDrive() && !e.repeat && !keys[dir]) {
+      if (canDrive() && !e.repeat && !keys.has(e.code)) {
         setRotation(0);
-        keys[dir] = true;
+        keys.add(e.code);
         inputChanged();
       }
       return;
@@ -382,9 +383,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
       onBoostChange?.(boosting());
       return;
     }
-    const dir = KEYMAP[e.code];
-    if (dir) {
-      keys[dir] = false;
+    if (keys.delete(e.code)) {
       inputChanged();
       return;
     }

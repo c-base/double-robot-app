@@ -167,6 +167,11 @@
       key('keyup', 'KeyR');
       key('keydown', 'KeyS');
       key('keyup', 'KeyS');
+      key('keydown', 'ArrowUp');
+      key('keyup', 'ArrowUp');
+      check(drive().stopId == null, 'Releasing ArrowUp cleared the held W key');
+      tap(up);
+      tap(up);
       await wait(250);
       check(!messages.slice(stopped).some(m =>
         m.type === 'pole' || (m.type === 'drive' && (m.stopId != null || m.turn || m.throttle))
