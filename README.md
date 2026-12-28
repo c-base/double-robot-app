@@ -112,10 +112,16 @@ While the robot is standing, tap a curved arrow above the joystick to rotate in 
 Tap the same arrow to stop or the other arrow to reverse. Moving the joystick or pressing a
 drive key cancels rotation.
 
-If the control connection drops, the robot stops. Rotation can resume automatically
-within five seconds if the same tab regains control and any required video returns.
+If the control connection drops, the robot stops. Rotation resumes automatically if
+the same tab reconnects, regains control and receives any required video within five
+seconds of the last accepted turn command. This includes time spent detecting the
+disconnect. If a brief stall stops rotation but the connection stays open, tap the
+arrow again to restart.
+
 Tap the lit arrow during the pause to cancel. Switching away from the tab, steering,
-an E-STOP or another driver taking over also cancels it. Pole travel stays stopped.
+an E-STOP or another driver taking over also cancels it. Tapping Park while offline
+cancels rotation locally. Tap Park again once connected to deploy the kickstand.
+Pole travel stays stopped.
 
 Hold a pole button to adjust the height. Double-tap it to raise or lower the pole all the way.
 Tap either pole button to stop early. E-STOP stops both rotation and pole movement.

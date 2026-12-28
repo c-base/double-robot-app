@@ -65,6 +65,11 @@
     check(state.status.robot.serial === 'SIM-0001', 'Use the simulated robot');
     get('btn-stand').click();
     await until(() => !left.disabled, 'Rotation unavailable');
+    const video = get('remote-video');
+    if (!state.congressMode) {
+      await until(() => video.videoWidth || state.media === 'unavailable', 'No initial camera result');
+    }
+    const hadVideo = video.videoWidth > 0;
     left.click();
     await until(turning, 'No rotation before disconnect');
     const original = commands.find(m => m.turn < 0).motionId;
@@ -74,13 +79,17 @@
     }
     check(up.classList.contains('held'), 'Expected automatic pole travel');
     const previous = await disconnect();
-    const video = get('remote-video');
     const stream = video.srcObject;
-    if (state.status.session.requireVideo) video.srcObject = null;
+    if (hadVideo) video.srcObject = null;
     await until(() => state.clientId !== previous, 'Driver did not reconnect');
-    if (state.status.session.requireVideo) {
+    if (hadVideo) {
       await wait(1400);
-      check(!commands.some(m => m.turn), 'Rotation resumed before the first frame');
+      if (state.status.session.requireVideo) {
+        check(!commands.some(m => m.turn), 'Rotation resumed before the first frame');
+      } else {
+        check(turning() && commands.at(-1).turn < 0 && !state.videoStalled,
+          'The previous camera stalled rotation while optional video was reconnecting');
+      }
       video.srcObject = stream;
       video.muted = true;
       await video.play();
@@ -106,6 +115,16 @@
       video.pause();
       await until(() => state.videoStalled, 'Video did not stall');
       check(state.clientId === current && commands.at(-1).turn === 0, 'Stall did not stop rotation immediately');
+      // One overdue repeat reaches the iPad before signaling abandons the old socket.
+      const repeat = queued.findIndex(data => JSON.parse(data).refreshOnly);
+      check(repeat !== -1, 'No delayed refresh to deliver');
+      let expired = false;
+      driver.addEventListener('message', e => {
+        if (JSON.parse(e.data).code === 'motion_expired') expired = true;
+      });
+      for (const data of queued.splice(0, repeat + 1)) send.call(driver, data);
+      await until(() => expired, 'The iPad did not reject the delayed refresh');
+      check(state.rotationPaused, 'Expired refresh cancelled a paused turn');
       commands.length = 0;
       await until(() => state.clientId !== current, 'No reconnect after missing pongs');
       await until(turning, 'Rotation lost when video stalled before socket loss');
@@ -142,6 +161,10 @@
     for (const cancel of [
       () => left.click(),
       () => get('btn-estop').click(),
+      () => {
+        get('btn-park').click();
+        check(get('toasts').textContent.includes('Park could not be sent'), 'No offline Park warning');
+      },
       () => window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW' })),
       () => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); },
     ]) {

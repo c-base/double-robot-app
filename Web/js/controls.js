@@ -48,11 +48,12 @@ function isTextField(el) {
  * @param els   { joystick, rotateLeft, rotateRight, poleUp, poleDown, park, stand, estop, boost }
  * @param send  (msg) => boolean
  * @param onEStop  (sent) => void, UI feedback
+ * @param onParkUnavailable () => void, the kickstand command could not be sent
  * @param onRotationPause (paused) => void, waiting for driver reclaim
  * @param onBoostChange (boolean) => void
  * @param onNeedsNeutral (boolean) => void, true while held input waits to be released
  */
-export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutral, onRotationPause }) {
+export function createControls({ els, send, onEStop, onParkUnavailable, onBoostChange, onNeedsNeutral, onRotationPause }) {
   const keys = new Set();
   const held = direction => DRIVE_KEYS[direction].some(code => keys.has(code));
   const joy = { pointerId: null, throttle: 0, turn: 0 };
@@ -327,9 +328,14 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   // Parking latches on the server like E-STOP.
   function park() {
-    if (pausedTurn) setRotation(0);
-    if (!canDrive()) return;
-    send({ type: 'kickstand', action: 'deploy' });
+    if (!canDrive()) {
+      if (pausedTurn) {
+        setRotation(0);
+        onParkUnavailable?.();
+      }
+      return;
+    }
+    if (!send({ type: 'kickstand', action: 'deploy' })) onParkUnavailable?.();
     latched();
   }
   els.park.addEventListener('click', park);
@@ -564,7 +570,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
       setRotation(0);
       tick();
     }
-    for (const b of [els.poleUp, els.poleDown, els.park, els.stand]) b.disabled = !ctlEnabled;
+    for (const b of [els.poleUp, els.poleDown, els.stand]) b.disabled = !ctlEnabled;
+    els.park.disabled = !ctlEnabled && !pausedTurn;
     els.joystick.classList.toggle('disabled', !ctlEnabled);
     els.joystick.setAttribute('aria-disabled', String(!ctlEnabled));
     els.estop.disabled = !gate.connected && !pausedTurn;
@@ -578,7 +585,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     remoteStop: latched,
     motionExpired(motionId) {
       if (motionId == null) return false;
-      if (motionId === rotationId || motionId === pausedTurn?.motionId) {
+      // A late reply to the old socket's refresh concerns a turn we already stopped.
+      if (motionId === rotationId) {
         setRotation(0);
         tick();
       } else if (motionId === pole.motionId) {

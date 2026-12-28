@@ -261,7 +261,8 @@ function handleMessage(m) {
         update({ keyboardPaused: true });
       }
       if (!congressMode || m.role !== 'driver') els.displayText.value = '';
-      if (congressMode || state.congressMode) stall.reset();
+      // When video is optional, start watching for stalls with the new camera's first frame.
+      if (congressMode || state.congressMode || m.status?.session?.requireVideo === false) stall.reset();
       const wasJoined = state.joinedOnce;
       const wasDriver = state.role === 'driver';
       update({
@@ -738,6 +739,7 @@ function wire() {
       setTimeout(() => els.estop.classList.remove('flash'), 250);
       ui.toast(sent ? 'Emergency stop sent.' : 'Offline. Emergency stop could not be sent.', 'error', 2500);
     },
+    onParkUnavailable() { ui.toast('Park could not be sent. Check the kickstand.', 'warn'); },
     onRotationPause(rotationPaused) { update({ rotationPaused }); },
     onBoostChange(on) { update({ boost: on }); },
     onNeedsNeutral(on) { update({ needsNeutral: on }); },
