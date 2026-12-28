@@ -129,6 +129,7 @@ function update(patch) {
         driver: state.role === 'driver',
         standing: state.status?.robot?.kickstand === 'retracted',
         poleHeight: state.status?.robot?.poleHeight,
+        poleSample: state.status?.robot?.poleSample,
         driveTimeoutMs: state.limits?.driveTimeoutMs ?? 400,
         // Never queue hands-free motion while the video connection is being established.
         autoReady: state.status?.session?.requireVideo === false || state.media === 'connected',

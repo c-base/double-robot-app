@@ -70,6 +70,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   let pole = { dir: null, timer: 0, source: null };
   let lastTap = null;
   const lastPoleStop = { up: -Infinity, down: -Infinity };
+  let lastHeightAt = -Infinity;
 
   function setNeedsNeutral(v) {
     if (needsNeutral === v) return;
@@ -204,7 +205,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     // An endpoint report can arrive after the driver has already moved away and reversed.
     const opposite = dir === 'up' ? 'down' : 'up';
     return gate.poleHeight === (dir === 'up' ? 1 : 0) &&
-      performance.now() - lastPoleStop[opposite] >= HEIGHT_POLL_MS;
+      lastHeightAt - lastPoleStop[opposite] >= HEIGHT_POLL_MS;
   }
 
   function startPole(dir, source) {
@@ -463,6 +464,10 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   function setGate(next) {
     const before = canDrive();
+    // The hub repeats cached heights between replies, including during missed polls.
+    if (next.poleSample !== gate.poleSample || next.poleHeight !== gate.poleHeight) {
+      lastHeightAt = performance.now();
+    }
     // The previous driver may have moved either way since the last height report.
     if (next.driver && next.connected && !(gate.driver && gate.connected)) {
       lastPoleStop.up = lastPoleStop.down = performance.now();

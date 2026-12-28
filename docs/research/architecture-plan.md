@@ -330,7 +330,7 @@ cannot clear that stop. Older clients that omit `ackStops` still re-arm with a n
 | `answer` | `sdp:string` |
 | `ice` | same shape as the client's |
 | `role` | `role, driverId:string\|null, driverName?:string, reason:"joined"\|"takeover"\|"released"\|"reclaimed"\|"left"` |
-| `status` | `robot:{connected:bool, battery:number\|null (0–1), charging:bool, fullyCharged:bool, kickstand:"unknown"\|"deployed"\|"retracted"\|"deploying"\|"retracting", poleHeight:number\|null (0–1), firmware?:string, serial?:string}, ipad:{battery:number, charging:bool, thermal:"nominal"\|"fair"\|"serious"\|"critical"}, session:{driverId:string\|null, clients:number, mediaPeers:number, congressMode:bool, audioEnabled:bool, requireVideo:bool}, ts:number` (2 Hz and on change) |
+| `status` | `robot:{connected:bool, battery:number\|null (0–1), charging:bool, fullyCharged:bool, kickstand:"unknown"\|"deployed"\|"retracted"\|"deploying"\|"retracting", poleHeight:number\|null (0–1), poleSample?:number, firmware?:string, serial?:string}, ipad:{battery:number, charging:bool, thermal:"nominal"\|"fair"\|"serious"\|"critical"}, session:{driverId:string\|null, clients:number, mediaPeers:number, congressMode:bool, audioEnabled:bool, requireVideo:bool}, ts:number` (2 Hz and on change) |
 | `pong` | `t:number` |
 | `estop` | `stopId:number, by:string` (client id, or `"local-ipad"` for the iPad), `byName?:string`. Someone sent `stop` (or pressed the iPad's E-STOP). The browser halts all input loops like on blur, shows "E-STOP by X", and drives again only after its input has returned to neutral; it sends one neutral `drive` to re-arm |
 | `error` | `code:"bad_code"\|"bad_message"\|"not_driver"\|"media_full"\|"media_unavailable"\|"robot_disconnected"\|"takeover_disabled"\|"offer_failed"\|"motion_expired", message:string` |
@@ -828,6 +828,8 @@ async function startRTC() {
 - The rotation arrows toggle a turn in place. Manual steering cancels the turn.
 - The pole buttons repeat `pole` every 200 ms. Release or cancel to stop. After a double-tap,
   repeats continue until the pole reaches the limit, the driver taps either button or 15 seconds pass.
+  Each fresh height reading advances `poleSample`. After a driver change or reversal, the browser
+  waits for a reading at least one poll interval later before trusting a limit.
 - **Reset**: on `blur`/`visibilitychange`, clear keys and send zero.
 - **Viewers**: controls are disabled and a "Take control" button is shown.
 - **Liveness**: `ping` every 1 s.

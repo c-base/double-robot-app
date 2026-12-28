@@ -60,7 +60,6 @@ public actor SimulatedRobot: RobotController {
     private var kickstandTransitionEnds: Duration?
     private var lastDriveCall: Duration = .zero
     private var lastPublish: Duration?
-    private var lastPublished: RobotStatus?
     private var loop: Task<Void, Never>?
     private let broadcaster = Broadcaster<RobotStatus>()
 
@@ -228,11 +227,9 @@ public actor SimulatedRobot: RobotController {
 
     // MARK: Status
 
-    /// Applies `change`; publishes when the status changed and either `force` is set or the last
-    /// publish is at least `publishInterval` old.
+    /// Publish fresh readings at 2 Hz, including unchanged heights at the limits.
     private func update(force: Bool, _ change: (inout RobotStatus) -> Void) {
         change(&status)
-        guard status != lastPublished else { return }
         if force || lastPublish.map({ elapsed - $0 >= Self.publishInterval }) ?? true {
             publish()
         }
@@ -240,7 +237,7 @@ public actor SimulatedRobot: RobotController {
 
     private func publish() {
         lastPublish = elapsed
-        lastPublished = status
+        status.poleSample = (status.poleSample ?? 0) + 1
         broadcaster.yield(status)
     }
 

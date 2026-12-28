@@ -263,6 +263,7 @@ extension RobotStatus {
         charging = report.robotCharging
         fullyCharged = report.fullyCharged
         poleHeight = min(Double(report.polePercent) / 100, 1)
+        poleSample = (poleSample ?? 0) + 1
         kickstand = KickstandState(report.kickstand)
     }
 

@@ -18,8 +18,10 @@
   check(get('st-robot').title.includes('SIM-0001'), 'Use the simulated robot');
 
   const messages = [];
+  let driverSocket;
   const send = WebSocket.prototype.send;
   WebSocket.prototype.send = function (data) {
+    driverSocket ??= this;
     messages.push(JSON.parse(data));
     return send.call(this, data);
   };
@@ -157,6 +159,28 @@
     tap(down);
     check(pole() === 'down', 'A stale height prevented reversal');
     await until(() => pole() === 'stop' && height() === '0%', 'Quick reversal stopped short');
+
+    // The hub can keep broadcasting the same reading while the robot misses a poll.
+    const onMessage = driverSocket.onmessage;
+    const { poleHeight, poleSample } = window.__double.state.status.robot;
+    driverSocket.onmessage = event => {
+      const m = JSON.parse(event.data);
+      if (m.type === 'status') Object.assign(m.robot, { poleHeight, poleSample });
+      onMessage.call(driverSocket, new MessageEvent('message', { data: JSON.stringify(m) }));
+    };
+    try {
+      up.dispatchEvent(new PointerEvent('pointerdown', hold));
+      await wait(500);
+      up.dispatchEvent(new PointerEvent('pointerup', hold));
+      await wait(1200);
+      tap(down);
+      tap(down);
+      await wait(220);
+      check(pole() === 'down', 'A missed poll made the old endpoint look current');
+    } finally {
+      driverSocket.onmessage = onMessage;
+    }
+    await until(() => pole() === 'stop' && height() === '0%', 'Missed poll stopped travel early');
 
     right.click();
     tap(up);
