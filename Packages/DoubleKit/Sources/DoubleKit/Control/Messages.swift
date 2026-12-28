@@ -11,8 +11,8 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
     /// `nil` = end of candidates.
     case ice(IceCandidate?)
     /// `throttle` and `turn` in -1...1 (clamped on decode); forward and right are positive.
-    case drive(throttle: Double, turn: Double, refreshOnly: Bool = false, stopId: Int? = nil)
-    case pole(PoleAction, refreshOnly: Bool = false)
+    case drive(throttle: Double, turn: Double, refreshOnly: Bool = false, stopId: Int? = nil, motionId: Int? = nil)
+    case pole(PoleAction, refreshOnly: Bool = false, motionId: Int? = nil)
     case kickstand(KickstandAction)
     case displayText(String)
     case returnToText
@@ -44,7 +44,7 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
 
     private enum CodingKeys: String, CodingKey {
         case type, v, clientKey, name, code, wantControl, sdp, shareCamera, candidate,
-            throttle, turn, action, t, text, refreshOnly, ackStops, stopId
+            throttle, turn, action, t, text, refreshOnly, ackStops, stopId, motionId
     }
 
     public init(from decoder: any Decoder) throws {
@@ -82,12 +82,14 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
             self = .drive(
                 throttle: throttle.clamped(to: -1...1), turn: turn.clamped(to: -1...1),
                 refreshOnly: try c.decodeIfPresent(Bool.self, forKey: .refreshOnly) ?? false,
-                stopId: try c.decodeIfPresent(Int.self, forKey: .stopId)
+                stopId: try c.decodeIfPresent(Int.self, forKey: .stopId),
+                motionId: try c.decodeIfPresent(Int.self, forKey: .motionId)
             )
         case "pole":
             self = .pole(
                 try c.decode(PoleAction.self, forKey: .action),
-                refreshOnly: try c.decodeIfPresent(Bool.self, forKey: .refreshOnly) ?? false
+                refreshOnly: try c.decodeIfPresent(Bool.self, forKey: .refreshOnly) ?? false,
+                motionId: try c.decodeIfPresent(Int.self, forKey: .motionId)
             )
         case "kickstand":
             self = .kickstand(try c.decode(KickstandAction.self, forKey: .action))
@@ -301,7 +303,7 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
     case role(RoleUpdate)
     case status(StatusPayload)
     case pong(t: Double)
-    case error(code: ErrorCode, message: String)
+    case error(code: ErrorCode, message: String, motionId: Int? = nil)
     /// Someone pressed E-STOP (`by` is a client id or `local-ipad`). Sent to every joined client.
     /// The robot stays stopped until the driver sends a neutral drive.
     case estop(by: ClientID, byName: String?, stopId: Int)
@@ -348,7 +350,7 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
 
     private enum CodingKeys: String, CodingKey {
         case type, v, clientId, role, iceServers, secure, limits, server, status, sdp, candidate, driverId,
-            driverName, reason, robot, ipad, session, ts, t, code, message, by, byName, stopId
+            driverName, reason, robot, ipad, session, ts, t, code, message, by, byName, stopId, motionId
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -385,7 +387,8 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
         case .pong(let t):
             try c.encode("pong", forKey: .type)
             try c.encode(t, forKey: .t)
-        case .error(let code, let message):
+        case .error(let code, let message, let motionId):
+            try c.encodeIfPresent(motionId, forKey: .motionId)
             try c.encode("error", forKey: .type)
             try c.encode(code, forKey: .code)
             try c.encode(message, forKey: .message)

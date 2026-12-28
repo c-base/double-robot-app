@@ -307,8 +307,8 @@ The robot accepts drive and pole commands without video in this mode. Changing m
 | `ice` | `candidate: {candidate:string, sdpMid:string\|null, sdpMLineIndex:number\|null} \| null` | `null` = end of candidates |
 | `returnToText` | | Immediately revoke Congress driver video and show the last posted message, even if WebRTC renegotiation fails. Driver only. |
 | `displayText` | `text:string` | Only the driver in Congress mode can set the message. This also revokes video. The limit is 100 UTF-16 code units. Whitespace collapses to single spaces. Empty text clears the display. |
-| `drive` | `throttle:number[-1,1], turn:number[-1,1], refreshOnly?:bool, stopId?:number` | Forward and right are positive. The driver sends 20 Hz while steering or rotating and one zero on stop. |
-| `pole` | `action:"up"\|"down"\|"stop", refreshOnly?:bool` | The driver repeats up or down every 200 ms while holding the button or travelling to a limit. |
+| `drive` | `throttle:number[-1,1], turn:number[-1,1], refreshOnly?:bool, motionId?:number, stopId?:number` | Forward and right are positive. The driver sends 20 Hz while steering or rotating and one zero on stop. |
+| `pole` | `action:"up"\|"down"\|"stop", refreshOnly?:bool, motionId?:number` | The driver repeats up or down every 200 ms while holding the button or travelling to a limit. |
 | `kickstand` | `action:"deploy"\|"retract"` | driver only ("Park" / "Stand"); `deploy` stops and latches like `stop` (no `estop` message) |
 | `stop` | — | emergency all-stop; **any** role. Latches: the server ignores `drive` and `pole` up/down (pole stop still works) until the driver sends a neutral `drive` (throttle 0 and turn 0) after the stop. A driver change clears the latch. The server sends `estop` to every client |
 | `takeControl` / `releaseControl` | — | |
@@ -317,6 +317,8 @@ The robot accepts drive and pole commands without video in this mode. Changing m
 After the first command, automatic rotation and all pole moves send `refreshOnly: true`.
 The server accepts these repeats only while the same motion is active and its watchdog has
 not expired. A repeat that arrives after the watchdog stops motion returns `motion_expired`.
+The browser assigns each turn or pole movement a `motionId`. The server echoes that ID
+in the error so a delayed timeout can only stop the movement that expired.
 
 The browser joins with `ackStops: true`. After an emergency stop, it sends a neutral
 `drive` with the latest `estop.stopId`. A queued neutral or an earlier acknowledgement
@@ -333,7 +335,7 @@ cannot clear that stop. Older clients that omit `ackStops` still re-arm with a n
 | `status` | `robot:{connected:bool, battery:number\|null (0–1), charging:bool, fullyCharged:bool, kickstand:"unknown"\|"deployed"\|"retracted"\|"deploying"\|"retracting", poleHeight:number\|null (0–1), poleSample?:number, firmware?:string, serial?:string}, ipad:{battery:number, charging:bool, thermal:"nominal"\|"fair"\|"serious"\|"critical"}, session:{driverId:string\|null, clients:number, mediaPeers:number, congressMode:bool, audioEnabled:bool, requireVideo:bool}, ts:number` (2 Hz and on change) |
 | `pong` | `t:number` |
 | `estop` | `stopId:number, by:string` (client id, or `"local-ipad"` for the iPad), `byName?:string`. Someone sent `stop` (or pressed the iPad's E-STOP). The browser halts all input loops like on blur, shows "E-STOP by X", and drives again only after its input has returned to neutral; it sends one neutral `drive` to re-arm |
-| `error` | `code:"bad_code"\|"bad_message"\|"not_driver"\|"media_full"\|"media_unavailable"\|"robot_disconnected"\|"takeover_disabled"\|"offer_failed"\|"motion_expired", message:string` |
+| `error` | `code:"bad_code"\|"bad_message"\|"not_driver"\|"media_full"\|"media_unavailable"\|"robot_disconnected"\|"takeover_disabled"\|"offer_failed"\|"motion_expired", message:string, motionId?:number` |
 
 **Liveness**: the server closes a client after 5 s without any message. The browser treats 3 s without a `pong` as dead: it closes and reconnects. No WebSocket-level ping frames are needed, but answer the ones that arrive.
 
@@ -829,7 +831,8 @@ async function startRTC() {
 - The pole buttons repeat `pole` every 200 ms. Release or cancel to stop. After a double-tap,
   repeats continue until the pole reaches the limit, the driver taps either button or 15 seconds pass.
   Each fresh height reading advances `poleSample`. After a driver change or reversal, the browser
-  waits for a reading at least one poll interval later before trusting a limit.
+  waits at least one poll interval before trusting a limit. The reading must also follow
+  the reply to a ping sent after the change, so queued reports cannot stop a reversal.
 - **Reset**: on `blur`/`visibilitychange`, clear keys and send zero.
 - **Viewers**: controls are disabled and a "Take control" button is shown.
 - **Liveness**: `ping` every 1 s.

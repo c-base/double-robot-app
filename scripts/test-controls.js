@@ -187,6 +187,44 @@
     }
     await until(() => pole() === 'stop' && height() === '0%', 'Missed poll stopped travel early');
 
+    // Queue an actual endpoint report from before the opposite move, including any pongs
+    // behind it. WebSocket delivery preserves that order even when the network stalls.
+    const queued = [];
+    const previous = window.__double.state.status.robot.poleSample;
+    driverSocket.onmessage = event => {
+      const m = JSON.parse(event.data);
+      if (queued.length || (m.type === 'status' && m.robot.poleSample !== previous)) queued.push(event);
+      else onMessage.call(driverSocket, event);
+    };
+    try {
+      await until(() => queued.length, 'No new height sample');
+      up.dispatchEvent(new PointerEvent('pointerdown', hold));
+      await wait(500);
+      up.dispatchEvent(new PointerEvent('pointerup', hold));
+      await wait(1100);
+      onMessage.call(driverSocket, queued.shift());
+      await wait(0);
+      tap(down);
+      tap(down);
+      check(pole() === 'down', 'A delayed endpoint prevented reversal');
+    } finally {
+      driverSocket.onmessage = onMessage;
+      for (const event of queued) onMessage.call(driverSocket, event);
+    }
+    await until(() => pole() === 'stop' && height() === '0%', 'Delayed report stopped travel early');
+
+    left.click();
+    await wait(120);
+    const expired = drive().motionId;
+    left.click();
+    up.dispatchEvent(new PointerEvent('pointerdown', hold));
+    driverSocket.dispatchEvent(new MessageEvent('message', {
+      data: JSON.stringify({ type: 'error', code: 'motion_expired', motionId: expired }),
+    }));
+    check(pole() === 'up', 'An old rotation timeout stopped a new pole hold');
+    await wait(350);
+    up.dispatchEvent(new PointerEvent('pointerup', hold));
+
     right.click();
     tap(up);
     tap(up);

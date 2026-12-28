@@ -334,7 +334,7 @@ public actor SessionHub {
             send(.error(code: .badMessage, message: "already joined"), to: id)
         case .ping(let t):
             send(.pong(t: t), to: id)
-        case .drive(let throttle, let turn, let refreshOnly, let stopId):
+        case .drive(let throttle, let turn, let refreshOnly, let stopId, let motionId):
             guard checkDriver(id) else { return nil }
             // A neutral command queued before E-STOP must not re-arm a later reversal.
             if let pending = connections[id]?.pendingStopID {
@@ -343,13 +343,13 @@ public actor SessionHub {
                 connections[id]?.pendingStopID = nil
             } else if !checkRobot(id) { return nil }
             let result = await driveLoop.drive(from: id, throttle: throttle, turn: turn, refreshOnly: refreshOnly)
-            if result == .expired { reportExpiredMotion(to: id) }
+            if result == .expired { reportExpiredMotion(motionId, to: id) }
             eventSink.yield(.driveInput(DriveInput(from: id, throttle: throttle, turn: turn, result: result)))
-        case .pole(let action, let refreshOnly):
+        case .pole(let action, let refreshOnly, let motionId):
             guard checkDriver(id), checkRobot(id) else { return nil }
             guard action == .stop || connections[id]?.pendingStopID == nil else { return nil }
             let result = await driveLoop.pole(from: id, action: action, refreshOnly: refreshOnly)
-            if result == .expired { reportExpiredMotion(to: id) }
+            if result == .expired { reportExpiredMotion(motionId, to: id) }
         case .kickstand(let action):
             guard checkDriver(id), checkRobot(id) else { return nil }
             await kickstand(action)
@@ -549,8 +549,12 @@ public actor SessionHub {
         return false
     }
 
-    private func reportExpiredMotion(to id: ClientID) {
-        sendRateLimited(.motionExpired, "Motion timed out.", to: id)
+    private func reportExpiredMotion(_ motionId: Int?, to id: ClientID) {
+        if let motionId {
+            send(.error(code: .motionExpired, message: "Motion timed out.", motionId: motionId), to: id)
+        } else {
+            sendRateLimited(.motionExpired, "Motion timed out.", to: id)
+        }
     }
 
     private func sendRateLimited(_ code: ErrorCode, _ text: String, to id: ClientID) {

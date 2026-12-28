@@ -54,6 +54,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   let shiftHeld = false;
   let boostToggle = false;
   let rotation = 0;
+  let nextMotionId = 1;
+  let rotationId;
   let pendingTurn = null;
   let lastRotation = null;
   // robot: the robot base is connected (status.robot.connected); the server refuses drive, pole
@@ -71,6 +73,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   let lastTap = null;
   const lastPoleStop = { up: -Infinity, down: -Infinity };
   let lastHeightAt = -Infinity;
+  let heightConfirmedAt = -Infinity;
 
   function setNeedsNeutral(v) {
     if (needsNeutral === v) return;
@@ -85,6 +88,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     pendingTurn = null;
     lastRotation = null;
     rotation = turn;
+    rotationId = turn ? nextMotionId++ : undefined;
     els.rotateLeft.setAttribute('aria-pressed', String(turn < 0));
     els.rotateRight.setAttribute('aria-pressed', String(turn > 0));
   }
@@ -160,7 +164,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     const nonZero = d.throttle !== 0 || d.turn !== 0;
     const mayControl = gate.connected && gate.driver && gate.robot;
     if (nonZero) {
-      send({ type: 'drive', throttle: d.throttle, turn: d.turn, refreshOnly: lastRotation !== null });
+      send({ type: 'drive', throttle: d.throttle, turn: d.turn,
+        refreshOnly: lastRotation !== null, motionId: rotationId });
       if (rotation) lastRotation = now;
       lastSentNonZero = true;
     } else if (lastSentNonZero || (rearmPending && mayControl)) {
@@ -207,6 +212,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     // An endpoint report can arrive after the driver has already moved away and reversed.
     const opposite = dir === 'up' ? 'down' : 'up';
     return gate.poleHeight === (dir === 'up' ? 1 : 0) &&
+      heightConfirmedAt > lastPoleStop[opposite] &&
       lastHeightAt - lastPoleStop[opposite] >= HEIGHT_POLL_MS;
   }
 
@@ -215,8 +221,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     if (!canDrive() || rearmPending) return;
     if (pole.dir === dir && pole.source !== 'auto') return;
     stopPole();
-    pole = { dir, source, timer: 0, lastSent: performance.now() };
-    send({ type: 'pole', action: dir });
+    pole = { dir, source, timer: 0, lastSent: performance.now(), motionId: nextMotionId++ };
+    send({ type: 'pole', action: dir, motionId: pole.motionId });
     pole.timer = setInterval(() => {
       const now = performance.now();
       const auto = pole.source === 'auto';
@@ -224,7 +230,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
         stopPole();
         return;
       }
-      send({ type: 'pole', action: dir, refreshOnly: true });
+      send({ type: 'pole', action: dir, refreshOnly: true, motionId: pole.motionId });
       pole.lastSent = now;
     }, POLE_REPEAT_MS);
     const btn = dir === 'up' ? els.poleUp : els.poleDown;
@@ -469,6 +475,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     // The hub repeats cached heights between replies, including during missed polls.
     if (next.poleSample !== gate.poleSample || next.poleHeight !== gate.poleHeight) {
       lastHeightAt = performance.now();
+      // WebSocket order puts this report after the last ping the server answered.
+      heightConfirmedAt = next.confirmedAt ?? -Infinity;
     }
     // The previous driver may have moved either way since the last height report.
     if (next.driver && next.connected && !(gate.driver && gate.connected)) {
@@ -503,13 +511,15 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     halt,
     /** The server sent `estop`: stop all input loops; driving resumes after a release. */
     remoteStop: latched,
-    motionExpired() {
-      // The driver may have taken over with the joystick since the server sent this error.
-      if (rotation) {
+    motionExpired(motionId) {
+      if (motionId == null) return false;
+      if (motionId === rotationId) {
         setRotation(0);
         tick();
-      }
-      stopPole();
+      } else if (motionId === pole.motionId) {
+        stopPole();
+      } else return false;
+      return true;
     },
     needsNeutral: () => needsNeutral,
     isBoosting: boosting,

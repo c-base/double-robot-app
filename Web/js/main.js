@@ -81,6 +81,7 @@ const state = {
   status: null,            // last status payload
   limits: null,
   rtt: null,
+  confirmedAt: null,       // send time of the last ping the server answered
   // media
   congressMode: null, // Hide the camera choice until the iPad reports its mode.
   audioEnabled: false,
@@ -130,6 +131,7 @@ function update(patch) {
         standing: state.status?.robot?.kickstand === 'retracted',
         poleHeight: state.status?.robot?.poleHeight,
         poleSample: state.status?.robot?.poleSample,
+        confirmedAt: state.confirmedAt,
         driveTimeoutMs: state.limits?.driveTimeoutMs ?? 400,
         // Never queue hands-free motion while the video connection is being established.
         autoReady: state.status?.session?.requireVideo === false || state.media === 'connected',
@@ -216,7 +218,7 @@ const sig = new Signaling({
       else if (info.closeCode === CLOSE.REPLACED) onReplaced();
     }
   },
-  onRtt(ms) { update({ rtt: ms }); },
+  onRtt(ms, sentAt) { update({ rtt: ms, confirmedAt: sentAt }); },
 });
 
 const send = (msg) => sig.send(msg);
@@ -404,7 +406,7 @@ function onReplaced() {
 }
 
 function handleError(m) {
-  if (m.code === 'motion_expired') controls.motionExpired();
+  if (m.code === 'motion_expired' && !controls.motionExpired(m.motionId)) return;
   if (m.code === 'bad_code') {
     promptForCode();
     return;
