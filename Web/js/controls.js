@@ -190,18 +190,13 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   const driveTimer = setInterval(tick, DRIVE_INTERVAL_MS);
 
-  /** Stops everything this client is doing; inputs must go neutral before driving again. */
-  function halt({ clearInputs = false } = {}) {
+  // Keep tracking steering until release. A viewer's stop can arrive on either side of blur.
+  function halt() {
     setRotation(0);
     lastTap = null;
-    if (clearInputs) {
+    if (shiftHeld) {
       shiftHeld = false;
-      // Losing focus stops motion, but cannot acknowledge a latched stop.
-      // Keep listening for release, including a fresh tap if the browser missed it.
-      if (!rearmPending) {
-        keys.clear();
-        releaseJoystick();
-      }
+      onBoostChange?.(boosting());
     }
     setNeedsNeutral(true);
     stopPole();
@@ -398,14 +393,14 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   window.addEventListener('blur', () => {
     focused = false;
-    halt({ clearInputs: true });
+    halt();
   });
   window.addEventListener('focus', () => { focused = true; });
   document.addEventListener('visibilitychange', () => {
     visible = document.visibilityState !== 'hidden';
-    if (!visible) halt({ clearInputs: true });
+    if (!visible) halt();
   });
-  window.addEventListener('pagehide', () => halt({ clearInputs: true }));
+  window.addEventListener('pagehide', halt);
 
   // ---------- Joystick ----------
 
@@ -452,7 +447,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   els.joystick.addEventListener('pointerdown', (e) => {
     if (e.button > 0) return;
     // A fresh press can replace a lost pointer only while motion is blocked.
-    if (joy.pointerId !== null && (!rearmPending || els.joystick.hasPointerCapture(joy.pointerId))) return;
+    if (joy.pointerId !== null && (!needsNeutral || els.joystick.hasPointerCapture(joy.pointerId))) return;
     focused = true;
     if (!canDrive()) return;
     e.preventDefault();
@@ -473,7 +468,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   }, true);
   for (const type of ['pointercancel', 'lostpointercapture']) {
     els.joystick.addEventListener(type, (e) => {
-      if (!rearmPending && e.pointerId === joy.pointerId) releaseJoystick();
+      if (e.pointerId === joy.pointerId) halt();
     });
   }
   els.joystick.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -511,7 +506,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     els.estop.disabled = !gate.connected;   // E-STOP works in every role and robot state
     if (before && !after) {
       // Lost the right to drive (role change, socket loss, stall): stop now.
-      halt({ clearInputs: !gate.connected || !gate.driver });
+      halt();
     }
   }
   setGate({});

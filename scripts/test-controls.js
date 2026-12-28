@@ -209,6 +209,29 @@
       tap(up);
       check(pole() === 'up', 'Pole travel stayed blocked after releasing the drive key');
       tap(up);
+
+      // The stop can arrive after focus was lost, while either input is still held.
+      for (const input of ['key', 'stick']) {
+        if (input === 'key') key('keydown', 'KeyW');
+        else stick.dispatchEvent(new PointerEvent('pointerdown', {
+          pointerId: 101, clientX: rect.x + rect.width / 2, clientY: rect.y + 5,
+        }));
+        await until(() => drive()?.throttle > 0, 'No drive before losing focus');
+        window.dispatchEvent(new Event('blur'));
+        const previousStop = window.__double.state.estop;
+        other.send(JSON.stringify({ type: 'stop' }));
+        await until(() => window.__double.state.estop !== previousStop, 'Viewer stop did not arrive');
+        window.dispatchEvent(new Event('focus'));
+        const beforeTap = messages.length;
+        tap(up);
+        tap(up);
+        left.click();
+        check(drive().stopId == null && !pressed(left) &&
+          !messages.slice(beforeTap).some(m => m.type === 'pole'), 'Blur before E-STOP cleared ' + input);
+        if (input === 'key') key('keyup', 'KeyW');
+        else stick.dispatchEvent(new PointerEvent('pointerup', { pointerId: 101 }));
+        check(drive().stopId != null, 'Release did not re-arm after blur with ' + input);
+      }
     } finally {
       other.close();
     }

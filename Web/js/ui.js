@@ -376,13 +376,14 @@ export function createUI(els) {
     const e = s.estop;
     const driver = s.role === 'driver';
     const held = driver && s.needsNeutral;
-    const show = !!e && s.conn === 'joined' && (held || performance.now() - e.at < ESTOP_BANNER_MS);
+    const recent = e && performance.now() - e.at < ESTOP_BANNER_MS;
+    const show = s.conn === 'joined' && (held || recent);
     els.estopBanner.hidden = !show;
     if (!show) return;
-    const text = held
-      ? `E-STOP by ${e.who}. Release the controls. If already released, tap the same controls again.`
-      : driver ? `E-STOP by ${e.who}. The robot stopped; drive again when ready.`
-        : `E-STOP by ${e.who}. The robot stopped.`;
+    const prefix = recent ? `E-STOP by ${e.who}. ` : '';
+    const text = prefix + (held
+      ? 'Release the controls. If already released, tap the same controls again.'
+      : driver ? 'The robot stopped. Drive again when ready.' : 'The robot stopped.');
     if (els.estopBanner.textContent !== text) els.estopBanner.textContent = text;
   }
 
