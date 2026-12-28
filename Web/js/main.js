@@ -131,6 +131,7 @@ function update(patch) {
         standing: state.status?.robot?.kickstand === 'retracted',
         poleHeight: state.status?.robot?.poleHeight,
         poleSample: state.status?.robot?.poleSample,
+        statusAt: state.status?.ts,
         confirmedAt: state.confirmedAt,
         driveTimeoutMs: state.limits?.driveTimeoutMs ?? 400,
         // A connected peer can carry audio without showing the robot camera.

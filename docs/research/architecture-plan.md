@@ -834,9 +834,9 @@ async function startRTC() {
 - The pole buttons repeat `pole` every 200 ms. Release or cancel to stop. After a double-tap,
   repeats continue until the pole reaches the limit, the driver taps either button or 15 seconds pass.
   Each robot status packet advances `poleSample`, including retransmissions. The browser
-  requires matching limit reports at least one poll interval apart after a driver change or
-  reversal. The confirming report must also follow
-  the reply to a ping sent after the change, so queued reports cannot stop a reversal.
+  requires matching limit reports at least one poll interval apart by the iPad's timestamps.
+  Both reports must follow the reply to a ping sent after a driver change or movement away
+  from that limit, so queued reports cannot stop a reversal.
 - On blur or when the page becomes hidden, stop motion and keep tracking held steering
   controls until release, even if E-STOP arrives later. If the browser missed a release,
   press and release that same key or the joystick again to re-arm.

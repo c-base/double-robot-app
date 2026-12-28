@@ -74,9 +74,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   let pole = { dir: null, timer: 0, source: null };
   let lastTap = null;
   const lastPoleStop = { up: -Infinity, down: -Infinity };
-  let firstLimitAt = null;
-  let lastHeightAt = -Infinity;
-  let heightConfirmedAt = -Infinity;
+  let limit = null;
 
   function setNeedsNeutral(v) {
     if (needsNeutral === v) return;
@@ -212,12 +210,22 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   // ---------- Pole ----------
 
-  function atLimit(dir) {
-    // An endpoint report can arrive after the driver has already moved away and reversed.
+  function observeHeight({ poleHeight, confirmedAt, statusAt }) {
+    const dir = poleHeight === 0 ? 'down' : poleHeight === 1 ? 'up' : null;
     const opposite = dir === 'up' ? 'down' : 'up';
-    return gate.poleHeight === (dir === 'up' ? 1 : 0) &&
-      heightConfirmedAt > lastPoleStop[opposite] &&
-      firstLimitAt !== null && lastHeightAt - firstLimitAt >= HEIGHT_POLL_MS;
+    // Both readings must follow a pong for a ping sent after moving away from this limit.
+    if (!dir || !(confirmedAt > lastPoleStop[opposite])) {
+      limit = null;
+    } else if (limit?.dir !== dir) {
+      limit = { dir, firstAt: statusAt, confirmed: false };
+    } else {
+      // Use the iPad's timestamps so a network delay cannot space out duplicate reports.
+      limit.confirmed = statusAt - limit.firstAt >= HEIGHT_POLL_MS;
+    }
+  }
+
+  function atLimit(dir) {
+    return limit?.dir === dir && limit.confirmed;
   }
 
   function startPole(dir, source) {
@@ -246,6 +254,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     if (!pole.dir) return;
     if (source !== undefined && pole.source !== source) return;
     lastPoleStop[pole.dir] = performance.now();
+    if (limit?.dir !== pole.dir) limit = null;
     clearInterval(pole.timer);
     els.poleUp.classList.remove('held');
     els.poleDown.classList.remove('held');
@@ -481,17 +490,11 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     // The previous driver may have moved either way since the last height report.
     if (next.driver && next.connected && !(gate.driver && gate.connected)) {
       lastPoleStop.up = lastPoleStop.down = performance.now();
-      firstLimitAt = null;
+      limit = null;
     }
     // The hub repeats cached heights between replies, including during missed polls.
     if (next.poleSample !== gate.poleSample || next.poleHeight !== gate.poleHeight) {
-      // One status packet can be a retransmission. Require the same limit across polls.
-      const opposite = next.poleHeight === 0 ? 'up' : 'down';
-      if (next.poleHeight !== gate.poleHeight || lastHeightAt <= lastPoleStop[opposite]) firstLimitAt = null;
-      lastHeightAt = performance.now();
-      if (next.poleHeight === 0 || next.poleHeight === 1) firstLimitAt ??= lastHeightAt;
-      // WebSocket order puts this report after the last ping the server answered.
-      heightConfirmedAt = next.confirmedAt ?? -Infinity;
+      observeHeight(next);
     }
     gate = { ...gate, ...next };
     const after = canDrive();

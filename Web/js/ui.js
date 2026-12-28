@@ -474,6 +474,8 @@ export function createStallDetector(video, onChange, timeoutMs = 1000) {
 
   const hasRVFC = typeof video.requestVideoFrameCallback === 'function';
   function frameCount() {
+    // Firefox can report zero playback-quality frames for a live WebRTC stream.
+    if (typeof video.mozPaintedFrames === 'number') return video.mozPaintedFrames;
     const quality = video.getVideoPlaybackQuality?.();
     return quality ? quality.totalVideoFrames - quality.droppedVideoFrames : video.webkitDecodedFrameCount;
   }

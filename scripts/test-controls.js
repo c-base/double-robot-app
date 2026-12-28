@@ -277,6 +277,40 @@
     }
     await until(() => pole() === 'stop' && height() === '0%', 'Missed poll stopped travel early');
 
+    // A queued limit from before the move and one later retransmission are not two polls.
+    const oldLimit = structuredClone(window.__double.state.status);
+    driverSocket.onmessage = event => {
+      if (JSON.parse(event.data).type !== 'status') onMessage.call(driverSocket, event);
+    };
+    try {
+      up.dispatchEvent(new PointerEvent('pointerdown', hold));
+      await wait(500);
+      up.dispatchEvent(new PointerEvent('pointerup', hold));
+      const released = performance.now();
+      const reportLimit = () => {
+        oldLimit.robot.poleSample++;
+        onMessage.call(driverSocket, new MessageEvent('message', { data: JSON.stringify(oldLimit) }));
+      };
+      reportLimit();
+      await wait(1100);
+      await until(() => window.__double.state.confirmedAt > released, 'No pong after raising the pole');
+      tap(down);
+      tap(down);
+      oldLimit.ts += 1500;
+      reportLimit();
+      await wait(20);
+      check(pole() === 'down', 'A queued limit and one retransmission stopped travel');
+      // Delivery stalls for a second, but the iPad sent both reports within 100 ms.
+      await wait(1100);
+      oldLimit.ts += 100;
+      reportLimit();
+      await wait(20);
+      check(pole() === 'down', 'Network delay made duplicates look like separate polls');
+    } finally {
+      driverSocket.onmessage = onMessage;
+    }
+    await until(() => pole() === 'stop' && height() === '0%', 'Travel never reached the confirmed limit');
+
     // Queue an actual endpoint report from before the opposite move, including any pongs
     // behind it. WebSocket delivery preserves that order even when the network stalls.
     const queued = [];
