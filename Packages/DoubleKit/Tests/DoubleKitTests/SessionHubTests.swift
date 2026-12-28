@@ -411,9 +411,42 @@ import Testing
         await hub.stop()
     }
 
+    enum Backlog: CaseIterable { case refresh, videoPause, manualStop }
+
+    @Test(arguments: Backlog.allCases)
+    func queuedCommandsCannotRestartOrExtendRotation(backlog: Backlog) async throws {
+        let hub = await makeHub()
+        let (driver, reader, _) = try await joined(hub, key: "spinner")
+        driver.receive(#"{"type":"drive","throttle":0,"turn":1,"motionId":73}"#)
+        try await eventually { await robot.lastDrive.turn > 0 }
+        try await eventually { await robot.lastDrive.turn == 0 }
+        driver.receive(#"{"type":"drive","throttle":0,"turn":1,"motionId":73,"refreshOnly":true}"#)
+        #expect(try await reader.next("error")["code"] as? String == "motion_expired")
+        switch backlog {
+        case .refresh: break
+        case .videoPause:
+            driver.receive(#"{"type":"drive","throttle":0,"turn":0,"motionId":73}"#)
+        case .manualStop:
+            driver.receive(#"{"type":"drive","throttle":0,"turn":0}"#)
+        }
+        driver.receive(#"{"type":"ping","t":1}"#)
+        _ = try await reader.next("pong")
+        #expect(await robot.lastDrive.turn == 0)
+        let (_, _, welcome) = try await joined(hub, key: "spinner")
+        let resume = welcome["resumeRotation"] as? JSONObject
+        if backlog == .manualStop {
+            #expect(resume == nil)
+        } else {
+            #expect(resume?["motionId"] as? Int == 73)
+            let remaining = try #require(resume?["remainingMs"] as? Int)
+            #expect((1...4600).contains(remaining))
+        }
+        await hub.stop()
+    }
+
     @Test func delayedRotationResumeExpiresOnTheIPad() async throws {
         var timings = HubTimings.fast
-        timings.livenessTimeout = .seconds(10)
+        timings.rotationResumeWindow = .milliseconds(500)
         let hub = await makeHub(timings: timings)
         let (driver, _, _) = try await joined(hub, key: "spinner")
         driver.receive(#"{"type":"drive","throttle":0,"turn":1,"motionId":73}"#)
@@ -422,7 +455,7 @@ import Testing
         try await eventually { await hub.driverID == nil }
         let (next, reader, welcome) = try await joined(hub, key: "spinner")
         #expect(welcome["resumeRotation"] != nil)
-        try await Task.sleep(for: .seconds(5))
+        try await Task.sleep(for: timings.rotationResumeWindow)
         next.receive(#"{"type":"drive","throttle":0,"turn":1,"motionId":74,"resumeFrom":73}"#)
         next.receive(#"{"type":"ping","t":1}"#)
         _ = try await reader.next("pong")

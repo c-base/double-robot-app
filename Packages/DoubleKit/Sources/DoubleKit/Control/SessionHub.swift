@@ -362,10 +362,15 @@ public actor SessionHub {
             let previousStop = stopID
             let result = await driveLoop.drive(from: id, throttle: throttle, turn: turn, refreshOnly: refreshOnly)
             if roster.driverID == id, previousStop == stopID {
+                // An old socket can drain late repeats and a tagged video pause before reclaim.
+                // Neither renews the turn. An ordinary neutral command always cancels it.
+                let sameTurn = lastRotation?.client == id && lastRotation?.motion == motionId && throttle == 0
+                let delayedRepeat = refreshOnly && (result == .expired || result == .videoRequired)
+                let keepDeadline = sameTurn && (delayedRepeat || turn == 0)
                 if result == .accepted, let motionId, throttle == 0, turn != 0,
                    robotStatus.connected, robotStatus.kickstand == .retracted {
-                    lastRotation = (id, motionId, turn, receivedAt + .seconds(5))
-                } else {
+                    lastRotation = (id, motionId, turn, receivedAt + timings.rotationResumeWindow)
+                } else if !keepDeadline {
                     lastRotation = nil
                 }
             }

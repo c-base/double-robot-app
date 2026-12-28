@@ -184,7 +184,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
       // After losing the driver role or the robot the server has already stopped it. The zero
       // also re-arms a latched stop; until it goes out, currentDrive() stays at zero.
       if (rearmPending && needsNeutral) return;
-      if (mayControl && send({ type: 'drive', throttle: 0, turn: 0, stopId: rearmPending?.stopId })) {
+      if (mayControl && send({ type: 'drive', throttle: 0, turn: 0,
+        stopId: rearmPending?.stopId, motionId: pausedTurn?.motionId })) {
         rearmPending = null;
       }
       lastSentNonZero = false;
@@ -507,8 +508,12 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   function setGate(next) {
     const before = canDrive();
     // Keep only the selected turn, never a pending press, manual drive or pole command.
-    const pause = rotation && next.retrying && before && performance.now() - lastRotation < gate.driveTimeoutMs
-      ? { turn: rotation, motionId: rotationId, clientId: gate.clientId, until: lastRotation + ROTATION_RECONNECT_MS }
+    // The video timeout can fire before signaling notices missing pongs.
+    const now = performance.now();
+    const interrupted = next.retrying || next.stalled || !next.autoReady;
+    const pause = rotation && interrupted && before && now - lastRotation < gate.driveTimeoutMs
+      ? { turn: rotation, motionId: rotationId, clientId: gate.clientId, pausedAt: now,
+          until: lastRotation + ROTATION_RECONNECT_MS }
       : null;
     // The previous driver may have moved either way since the last height report.
     if (next.driver && next.connected && !(gate.driver && gate.connected)) {
@@ -528,12 +533,15 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     gate = { ...gate, ...next };
     const after = canDrive();
     const ctlEnabled = gate.connected && gate.driver && gate.robot;
-    if (before && !after) {
+    if (pause || (before && !after)) {
       // The old video can time out while the reclaimed socket waits for its first frame.
       halt({ keepTurn: pause ?? pausedTurn });
     }
     if (pausedTurn && (gate.ended || !gate.driver || !gate.robot || !gate.standing)) setRotation(0);
-    if (pausedTurn && gate.connected) {
+    if (pausedTurn && gate.connected && gate.clientId === pausedTurn.clientId) {
+      // A pong for a ping sent after the stop confirms the old socket survived.
+      if (gate.confirmedAt > pausedTurn.pausedAt) setRotation(0);
+    } else if (pausedTurn && gate.connected) {
       const resume = gate.resumeRotation;
       if (!resume || resume.clientId !== pausedTurn.clientId || resume.motionId !== pausedTurn.motionId ||
           !(performance.now() < Math.min(resume.until, pausedTurn.until))) {
@@ -570,7 +578,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     remoteStop: latched,
     motionExpired(motionId) {
       if (motionId == null) return false;
-      if (motionId === rotationId) {
+      if (motionId === rotationId || motionId === pausedTurn?.motionId) {
         setRotation(0);
         tick();
       } else if (motionId === pole.motionId) {

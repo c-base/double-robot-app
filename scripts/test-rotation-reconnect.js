@@ -16,8 +16,11 @@
   }
   check(location.hostname === 'localhost' && state.showConnect, 'Open the localhost join page');
   const send = WebSocket.prototype.send;
+  const close = WebSocket.prototype.close;
+  const queued = [];
   const commands = [];
   let driver;
+  let blockedSocket;
   let offline = false;
   WebSocket.prototype.send = function (data) {
     const m = JSON.parse(data);
@@ -26,7 +29,19 @@
       driver = this;
     }
     if (this === driver && (m.type === 'drive' || m.type === 'pole')) commands.push(m);
+    if (this === blockedSocket) {
+      queued.push(data);
+      return;
+    }
     return send.call(this, data);
+  };
+  WebSocket.prototype.close = function (...args) {
+    // A recovering link may drain the old socket before the new join reaches the iPad.
+    if (this === blockedSocket) {
+      blockedSocket = null;
+      for (const data of queued) send.call(this, data);
+    }
+    return close.apply(this, args);
   };
   const turning = () => commands.some(m => m.type === 'drive' && m.turn < 0 && !m.throttle && m.refreshOnly);
   async function disconnect(button = left) {
@@ -78,6 +93,38 @@
     left.click();
     check(commands.at(-1).turn === 0, 'Could not stop resumed rotation');
 
+    if (state.status.session.requireVideo) {
+      // When both links go silent, the frame timeout fires before the missing-pong timeout.
+      const current = state.clientId;
+      const lastPing = state.confirmedAt;
+      await until(() => state.confirmedAt > lastPing, 'No pong on the reclaimed socket');
+      await wait(550);
+      commands.length = 0;
+      left.click();
+      await until(turning, 'No rotation before simultaneous outage');
+      blockedSocket = driver;
+      video.pause();
+      await until(() => state.videoStalled, 'Video did not stall');
+      check(state.clientId === current && commands.at(-1).turn === 0, 'Stall did not stop rotation immediately');
+      commands.length = 0;
+      await until(() => state.clientId !== current, 'No reconnect after missing pongs');
+      await until(turning, 'Rotation lost when video stalled before socket loss');
+      check(commands.find(m => m.turn).resumeFrom != null, 'Turn restarted without reclaim');
+      left.click();
+
+      // A video-only stall stops rotation even when the picture comes back.
+      commands.length = 0;
+      left.click();
+      await until(turning, 'No rotation before video-only stall');
+      video.pause();
+      await until(() => state.videoStalled, 'No video-only stall');
+      commands.length = 0;
+      await video.play();
+      await until(() => !state.videoStalled && !state.rotationPaused, 'Stall did not clear');
+      await wait(250);
+      check(!commands.some(m => m.turn), 'Video recovery alone resumed rotation');
+    }
+
     // Drop multiple reconnect attempts and allow video to stall during the outage.
     commands.length = 0;
     right.click();
@@ -119,5 +166,6 @@
   } finally {
     if (state.status?.robot?.serial === 'SIM-0001') get('btn-estop').click();
     WebSocket.prototype.send = send;
+    WebSocket.prototype.close = close;
   }
 })();
