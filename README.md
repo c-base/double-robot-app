@@ -30,6 +30,8 @@ default because the simulator's voice-processing unit tends to crash the app; tr
 To test the driver controls, run `make dev-server` and open `http://localhost:8080`.
 Before connecting, run [the controls test](scripts/test-controls.js) in the browser console.
 It drives the simulated robot and pauses the tab for 750 ms to test the watchdogs.
+Reload the page and run [the reconnect test](scripts/test-rotation-reconnect.js) to check
+short outages, cancellation and the five-second cutoff.
 
 The Xcode project is generated and not checked in. Edit `project.yml` instead.
 
@@ -109,6 +111,11 @@ on-screen joystick.
 While the robot is standing, tap a curved arrow above the joystick to rotate in place.
 Tap the same arrow to stop or the other arrow to reverse. Moving the joystick or pressing a
 drive key cancels rotation.
+
+If the control connection drops, the robot stops. Rotation can resume automatically
+within five seconds if the same tab regains control and any required video returns.
+Tap the lit arrow during the pause to cancel. Switching away from the tab, steering,
+an E-STOP or another driver taking over also cancels it. Pole travel stays stopped.
 
 Hold a pole button to adjust the height. Double-tap it to raise or lower the pole all the way.
 Tap either pole button to stop early. E-STOP stops both rotation and pole movement.

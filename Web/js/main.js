@@ -82,6 +82,8 @@ const state = {
   limits: null,
   rtt: null,
   confirmedAt: null,       // send time of the last ping the server answered
+  resumeRotation: null,    // previous turn recognized by the iPad on driver reclaim
+  rotationPaused: false,
   // media
   congressMode: null, // Hide the camera choice until the iPad reports its mode.
   audioEnabled: false,
@@ -127,6 +129,10 @@ function update(patch) {
       ui.render(state);
       controls?.setGate({
         connected: state.conn === 'joined',
+        retrying: state.conn === 'waiting' && !state.serverStopped,
+        ended: state.conn === 'stopped' || state.serverStopped,
+        clientId: state.clientId,
+        resumeRotation: state.resumeRotation,
         driver: state.role === 'driver',
         standing: state.status?.robot?.kickstand === 'retracted',
         poleHeight: state.status?.robot?.poleHeight,
@@ -194,9 +200,11 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+let joinSentAt = 0;
 const sig = new Signaling({
   url: signalingURL(),
   makeJoin() {
+    joinSentAt = performance.now();
     const m = { type: 'join', v: 1, clientKey: state.clientKey, wantControl: state.wantControl, ackStops: true };
     if (state.name) m.name = state.name;
     if (state.code) m.code = state.code;
@@ -270,6 +278,10 @@ function handleMessage(m) {
         replaced: false,
         joinedOnce: true,
         clientId: m.clientId ?? null,
+        // Count time spent waiting for the welcome against the server's remaining window.
+        resumeRotation: m.resumeRotation ? {
+          ...m.resumeRotation, until: joinSentAt + m.resumeRotation.remainingMs,
+        } : null,
         role: m.role === 'driver' ? 'driver' : 'viewer',
         driverId: m.status?.session?.driverId ?? (m.role === 'driver' ? m.clientId : null),
         limits: m.limits ?? null,
@@ -668,6 +680,7 @@ function wire() {
 
   els.btnControl.addEventListener('click', () => {
     if (state.role === 'driver') {
+      controls.halt();
       update({ wantControl: false });
       send({ type: 'releaseControl' });
     } else {
@@ -720,11 +733,12 @@ function wire() {
       boost: els.btnBoost,
     },
     send,
-    onEStop() {
+    onEStop(sent) {
       els.estop.classList.add('flash');
       setTimeout(() => els.estop.classList.remove('flash'), 250);
-      ui.toast('Emergency stop sent.', 'error', 2500);
+      ui.toast(sent ? 'Emergency stop sent.' : 'Offline. Emergency stop could not be sent.', 'error', 2500);
     },
+    onRotationPause(rotationPaused) { update({ rotationPaused }); },
     onBoostChange(on) { update({ boost: on }); },
     onNeedsNeutral(on) { update({ needsNeutral: on }); },
   });

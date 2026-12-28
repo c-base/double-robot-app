@@ -59,6 +59,8 @@ public actor SessionHub {
     private var changingMode = false
     private var driverGeneration = 0
     private var stopID = 0
+    // A reconnect may identify the previous turn. The drive loop still stops on socket loss.
+    private var lastRotation: (client: ClientID, motion: Int, turn: Double, until: ContinuousClock.Instant)?
 
     /// Events for the app UI. One consumer; the oldest events are dropped if it falls behind.
     public nonisolated let events: AsyncStream<HubEvent>
@@ -142,6 +144,7 @@ public actor SessionHub {
     }
 
     private func closeSessions() async {
+        lastRotation = nil
         let gone = connections
         connections = [:]
         for connection in gone.values {
@@ -334,18 +337,38 @@ public actor SessionHub {
             send(.error(code: .badMessage, message: "already joined"), to: id)
         case .ping(let t):
             send(.pong(t: t), to: id)
-        case .drive(let throttle, let turn, let refreshOnly, let stopId, let motionId):
+        case .drive(let throttle, let turn, let refreshOnly, let stopId, let motionId, let resumeFrom):
             guard checkDriver(id) else { return nil }
             // A neutral command queued before E-STOP must not re-arm a later reversal.
             if let pending = connections[id]?.pendingStopID {
-                guard stopId == pending, !refreshOnly, throttle == 0, turn == 0 else {
+                guard stopId == pending, resumeFrom == nil, !refreshOnly, throttle == 0, turn == 0 else {
                     eventSink.yield(.driveInput(DriveInput(from: id, throttle: throttle, turn: turn, result: .eStopped)))
                     return nil
                 }
                 // The robot can disconnect between the stop and its acknowledgement.
                 connections[id]?.pendingStopID = nil
             } else if !checkRobot(id) { return nil }
+            let receivedAt = ContinuousClock.now
+            if let resumeFrom {
+                // The first command can arrive after the deadline even on a timely reconnect.
+                guard let prior = lastRotation, prior.client != id, prior.motion == resumeFrom,
+                      receivedAt < prior.until, prior.turn * turn > 0, throttle == 0,
+                      !refreshOnly, motionId != nil else {
+                    reportExpiredMotion(motionId, to: id)
+                    return nil
+                }
+                lastRotation = nil
+            }
+            let previousStop = stopID
             let result = await driveLoop.drive(from: id, throttle: throttle, turn: turn, refreshOnly: refreshOnly)
+            if roster.driverID == id, previousStop == stopID {
+                if result == .accepted, let motionId, throttle == 0, turn != 0,
+                   robotStatus.connected, robotStatus.kickstand == .retracted {
+                    lastRotation = (id, motionId, turn, receivedAt + .seconds(5))
+                } else {
+                    lastRotation = nil
+                }
+            }
             if result == .expired { reportExpiredMotion(motionId, to: id) }
             eventSink.yield(.driveInput(DriveInput(from: id, throttle: throttle, turn: turn, result: result)))
         case .pole(let action, let refreshOnly, let motionId):
@@ -440,7 +463,15 @@ public actor SessionHub {
             connections[id]?.name = join.name
             let old = replaced.flatMap { connections.removeValue(forKey: $0) }
             old?.transport.close(code: HubCloseCode.replaced, reason: "replaced by a newer connection")
-            send(.welcome(welcome(for: id, role: role, secure: connection.secure)), to: id)
+            var greeting = welcome(for: id, role: role, secure: connection.secure)
+            if change?.reason == .reclaimed, let lastRotation {
+                let remaining = Int((lastRotation.until - .now).seconds * 1000)
+                if remaining > 0 {
+                    greeting.resumeRotation = .init(clientId: lastRotation.client, motionId: lastRotation.motion,
+                                                    remainingMs: remaining)
+                }
+            }
+            send(.welcome(greeting), to: id)
             if let change {
                 await applyDriverChange(change, skipping: id)
             } else {
@@ -514,6 +545,7 @@ public actor SessionHub {
         switch action {
         case .deploy:
             // Latched like E-STOP: the driver releases the controls before driving again.
+            lastRotation = nil
             await driveLoop.eStop()
             await robot.deployKickstand()
         case .retract:
@@ -522,6 +554,7 @@ public actor SessionHub {
     }
 
     private func emergencyStop(by id: ClientID?) async {
+        lastRotation = nil
         eventSink.yield(.emergencyStop(by: id))
         let by = id ?? .localPad
         let byName = roster.member(by)?.name ?? (by == .localPad ? "Local operator" : nil)
@@ -572,6 +605,7 @@ public actor SessionHub {
     /// Tells everyone (except `skipping`, who got a `welcome`), then stops the robot and points the
     /// drive gate and the media presenter at the new driver.
     private func applyDriverChange(_ change: SessionRoster.DriverChange, skipping: ClientID? = nil) async {
+        if change.reason != .left && change.reason != .reclaimed { lastRotation = nil }
         driverGeneration += 1
         let generation = driverGeneration
         if let previous = change.previous {
@@ -661,6 +695,7 @@ public actor SessionHub {
     // MARK: Robot and status
 
     private func robotStatusChanged(_ status: RobotStatus) async {
+        if !status.connected || status.kickstand != .retracted { lastRotation = nil }
         let wasConnected = robotStatus.connected
         robotStatus = status
         eventSink.yield(.robotStatus(status))

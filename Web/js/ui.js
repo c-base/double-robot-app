@@ -391,7 +391,9 @@ export function createUI(els) {
     const robot = s.status?.robot;
     let hint = '';
     let tone = '';
-    if (s.conn === 'joined' && robot) {
+    if (s.rotationPaused) {
+      hint = 'Rotation paused. Tap the lit arrow to cancel auto-resume.';
+    } else if (s.conn === 'joined' && robot) {
       if (!robot.connected) {
         hint = 'Robot offline: driving is unavailable';
         tone = 'bad';

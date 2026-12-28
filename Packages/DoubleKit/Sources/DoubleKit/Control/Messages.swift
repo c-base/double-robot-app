@@ -11,7 +11,8 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
     /// `nil` = end of candidates.
     case ice(IceCandidate?)
     /// `throttle` and `turn` in -1...1 (clamped on decode); forward and right are positive.
-    case drive(throttle: Double, turn: Double, refreshOnly: Bool = false, stopId: Int? = nil, motionId: Int? = nil)
+    case drive(throttle: Double, turn: Double, refreshOnly: Bool = false, stopId: Int? = nil,
+               motionId: Int? = nil, resumeFrom: Int? = nil)
     case pole(PoleAction, refreshOnly: Bool = false, motionId: Int? = nil)
     case kickstand(KickstandAction)
     case displayText(String)
@@ -44,7 +45,7 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
 
     private enum CodingKeys: String, CodingKey {
         case type, v, clientKey, name, code, wantControl, sdp, shareCamera, candidate,
-            throttle, turn, action, t, text, refreshOnly, ackStops, stopId, motionId
+            throttle, turn, action, t, text, refreshOnly, ackStops, stopId, motionId, resumeFrom
     }
 
     public init(from decoder: any Decoder) throws {
@@ -83,7 +84,8 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
                 throttle: throttle.clamped(to: -1...1), turn: turn.clamped(to: -1...1),
                 refreshOnly: try c.decodeIfPresent(Bool.self, forKey: .refreshOnly) ?? false,
                 stopId: try c.decodeIfPresent(Int.self, forKey: .stopId),
-                motionId: try c.decodeIfPresent(Int.self, forKey: .motionId)
+                motionId: try c.decodeIfPresent(Int.self, forKey: .motionId),
+                resumeFrom: try c.decodeIfPresent(Int.self, forKey: .resumeFrom)
             )
         case "pole":
             self = .pole(
@@ -308,6 +310,12 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
     /// The robot stays stopped until the driver sends a neutral drive.
     case estop(by: ClientID, byName: String?, stopId: Int)
 
+    public struct RotationResume: Sendable, Equatable, Encodable {
+        public let clientId: ClientID
+        public let motionId: Int
+        public let remainingMs: Int
+    }
+
     public struct Welcome: Sendable, Equatable {
         public var v: Int
         public var clientId: ClientID
@@ -317,6 +325,7 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
         public var limits: DriveLimitsInfo
         public var server: ServerInfo
         public var status: StatusPayload
+        public var resumeRotation: RotationResume?
 
         public init(
             v: Int = DoubleKitInfo.protocolVersion, clientId: ClientID, role: Role, iceServers: [IceServer],
@@ -350,7 +359,7 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
 
     private enum CodingKeys: String, CodingKey {
         case type, v, clientId, role, iceServers, secure, limits, server, status, sdp, candidate, driverId,
-            driverName, reason, robot, ipad, session, ts, t, code, message, by, byName, stopId, motionId
+            driverName, reason, robot, ipad, session, ts, t, code, message, by, byName, stopId, motionId, resumeRotation
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -366,6 +375,7 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
             try c.encode(w.limits, forKey: .limits)
             try c.encode(w.server, forKey: .server)
             try c.encode(w.status, forKey: .status)
+            try c.encodeIfPresent(w.resumeRotation, forKey: .resumeRotation)
         case .answer(let sdp):
             try c.encode("answer", forKey: .type)
             try c.encode(sdp, forKey: .sdp)

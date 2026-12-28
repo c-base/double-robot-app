@@ -1,0 +1,123 @@
+// Run on a fresh localhost simulator or dev-server join page with the code filled in.
+(async () => {
+  const get = id => document.getElementById(id);
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const { state } = window.__double;
+  const left = get('btn-rotate-left');
+  const right = get('btn-rotate-right');
+  const up = get('btn-pole-up');
+  async function until(test, message) {
+    const deadline = performance.now() + 8000;
+    while (!test()) {
+      check(performance.now() < deadline, message);
+      await wait(20);
+    }
+  }
+  check(location.hostname === 'localhost' && state.showConnect, 'Open the localhost join page');
+  const send = WebSocket.prototype.send;
+  const commands = [];
+  let driver;
+  let offline = false;
+  WebSocket.prototype.send = function (data) {
+    const m = JSON.parse(data);
+    if (m.type === 'join' && m.clientKey === state.clientKey) {
+      if (offline) return this.close();
+      driver = this;
+    }
+    if (this === driver && (m.type === 'drive' || m.type === 'pole')) commands.push(m);
+    return send.call(this, data);
+  };
+  const turning = () => commands.some(m => m.type === 'drive' && m.turn < 0 && !m.throttle && m.refreshOnly);
+  async function disconnect(button = left) {
+    const previous = state.clientId;
+    driver.close();
+    await until(() => state.conn !== 'joined', 'Socket stayed open');
+    check(button.getAttribute('aria-pressed') === 'true' && !button.disabled, 'Paused turn cannot be cancelled');
+    commands.length = 0;
+    return previous;
+  }
+  async function expectStopped(previous) {
+    await until(() => state.clientId !== previous && !left.disabled &&
+      left.getAttribute('aria-pressed') === 'false', 'Controls did not return to idle');
+    await wait(250);
+    check(!commands.some(m => m.turn || m.throttle), 'Cancelled rotation resumed');
+  }
+  try {
+    get('in-send-mic').checked = get('in-send-cam').checked = false;
+    get('connect-form').requestSubmit();
+    await until(() => state.conn === 'joined', 'Could not join');
+    check(state.status.robot.serial === 'SIM-0001', 'Use the simulated robot');
+    get('btn-stand').click();
+    await until(() => !left.disabled, 'Rotation unavailable');
+    left.click();
+    await until(turning, 'No rotation before disconnect');
+    const original = commands.find(m => m.turn < 0).motionId;
+    for (let i = 0; i < 2; i++) {
+      up.dispatchEvent(new PointerEvent('pointerdown'));
+      up.dispatchEvent(new PointerEvent('pointerup'));
+    }
+    check(up.classList.contains('held'), 'Expected automatic pole travel');
+    const previous = await disconnect();
+    const video = get('remote-video');
+    const stream = video.srcObject;
+    if (state.status.session.requireVideo) video.srcObject = null;
+    await until(() => state.clientId !== previous, 'Driver did not reconnect');
+    if (state.status.session.requireVideo) {
+      await wait(1400);
+      check(!commands.some(m => m.turn), 'Rotation resumed before the first frame');
+      video.srcObject = stream;
+      video.muted = true;
+      await video.play();
+    }
+    await until(turning, 'Rotation did not resume after a short disconnect');
+    const resumed = commands.find(m => m.turn);
+    check(resumed.resumeFrom === original && resumed.motionId !== original && !resumed.refreshOnly,
+      'First resumed turn must identify the original motion');
+    check(!commands.some(m => m.type === 'pole'), 'Pole resumed on reconnect');
+    left.click();
+    check(commands.at(-1).turn === 0, 'Could not stop resumed rotation');
+
+    // Drop multiple reconnect attempts and allow video to stall during the outage.
+    commands.length = 0;
+    right.click();
+    const turningRight = () => commands.some(m => m.turn > 0 && !m.throttle && m.refreshOnly);
+    await until(turningRight, 'No right turn before disconnect');
+    offline = true;
+    await disconnect(right);
+    await wait(2000);
+    check(commands.length === 0, 'Sent motion while disconnected');
+    offline = false;
+    window.__double.sig.start();
+    await until(turningRight, 'Right turn did not resume after two seconds');
+    right.click();
+
+    for (const cancel of [
+      () => left.click(),
+      () => get('btn-estop').click(),
+      () => window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW' })),
+      () => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); },
+    ]) {
+      commands.length = 0;
+      left.click();
+      await until(turning, 'No rotation before cancellation');
+      const before = await disconnect();
+      cancel();
+      await expectStopped(before);
+    }
+
+    left.click();
+    await until(turning, 'No rotation before timeout');
+    offline = true;
+    const before = await disconnect();
+    await wait(5200);
+    check(left.getAttribute('aria-pressed') === 'false', 'Retries extended the five-second timeout');
+    offline = false;
+    window.__double.sig.start();
+    await expectStopped(before);
+    return 'Rotation reconnect passed';
+  } finally {
+    if (state.status?.robot?.serial === 'SIM-0001') get('btn-estop').click();
+    WebSocket.prototype.send = send;
+  }
+})();

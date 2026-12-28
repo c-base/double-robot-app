@@ -18,6 +18,7 @@
 // one neutral drive to re-arm once it may, and only drives again after the user has let go.
 
 const DRIVE_INTERVAL_MS = 50;
+const ROTATION_RECONNECT_MS = 5000;
 const POLE_REPEAT_MS = 200;
 const POLE_NUDGE_MS = 400;          // keyboard-activated pole button: one short move
 const TAP_MS = 300;
@@ -46,17 +47,19 @@ function isTextField(el) {
 /**
  * @param els   { joystick, rotateLeft, rotateRight, poleUp, poleDown, park, stand, estop, boost }
  * @param send  (msg) => boolean
- * @param onEStop  () => void, UI feedback
+ * @param onEStop  (sent) => void, UI feedback
+ * @param onRotationPause (paused) => void, waiting for driver reclaim
  * @param onBoostChange (boolean) => void
  * @param onNeedsNeutral (boolean) => void, true while held input waits to be released
  */
-export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutral }) {
+export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutral, onRotationPause }) {
   const keys = new Set();
   const held = direction => DRIVE_KEYS[direction].some(code => keys.has(code));
   const joy = { pointerId: null, throttle: 0, turn: 0 };
   let shiftHeld = false;
   let boostToggle = false;
   let rotation = 0;
+  let pausedTurn = null;
   let nextMotionId = 1;
   let rotationId;
   let pendingTurn = null;
@@ -87,13 +90,16 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   const steeringReleased = () => joy.pointerId === null && keys.size === 0;
   const boosting = () => shiftHeld || boostToggle;
 
-  function setRotation(turn) {
+  function setRotation(turn, paused = null) {
+    if (!!pausedTurn !== !!paused) onRotationPause?.(!!paused);
+    pausedTurn = paused;
     pendingTurn = null;
     lastRotation = null;
     rotation = turn;
     rotationId = turn ? nextMotionId++ : undefined;
-    els.rotateLeft.setAttribute('aria-pressed', String(turn < 0));
-    els.rotateRight.setAttribute('aria-pressed', String(turn > 0));
+    const selected = paused?.turn ?? turn;
+    els.rotateLeft.setAttribute('aria-pressed', String(selected < 0));
+    els.rotateRight.setAttribute('aria-pressed', String(selected > 0));
   }
 
   function canRotate() {
@@ -102,6 +108,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   function bindRotation(button, turn) {
     function toggle() {
+      if (pausedTurn) return setRotation(0);
       if (!canRotate()) return;
       // Leave the message field so Space stops rotation after a tap.
       button.focus({ preventScroll: true });
@@ -111,6 +118,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
     button.addEventListener('pointerdown', (e) => {
       if (e.button > 0) return;
+      if (pausedTurn) return setRotation(0);
       // Stop on contact. Start only after a release inside the button, even for a second finger.
       const start = rotation !== turn && canRotate();
       if (rotation) {
@@ -160,15 +168,16 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     return { throttle: round3(throttle * s), turn: round3(turn * s) };
   }
 
-  function tick() {
+  function tick(resumeFrom) {
     const now = performance.now();
+    if (pausedTurn && now >= pausedTurn.until) setRotation(0);
     if (lastRotation !== null && now - lastRotation >= gate.driveTimeoutMs) setRotation(0);
     const d = currentDrive();
     const nonZero = d.throttle !== 0 || d.turn !== 0;
     const mayControl = gate.connected && gate.driver && gate.robot;
     if (nonZero) {
       send({ type: 'drive', throttle: d.throttle, turn: d.turn,
-        refreshOnly: lastRotation !== null, motionId: rotationId });
+        refreshOnly: lastRotation !== null, motionId: rotationId, resumeFrom });
       if (rotation) lastRotation = now;
       lastSentNonZero = true;
     } else if (lastSentNonZero || (rearmPending && mayControl)) {
@@ -191,8 +200,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   const driveTimer = setInterval(tick, DRIVE_INTERVAL_MS);
 
   // Keep tracking steering until release. A viewer's stop can arrive on either side of blur.
-  function halt() {
-    setRotation(0);
+  function halt({ keepTurn = null } = {}) {
+    setRotation(0, keepTurn);
     lastTap = null;
     if (shiftHeld) {
       shiftHeld = false;
@@ -317,6 +326,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   // Parking latches on the server like E-STOP.
   function park() {
+    if (pausedTurn) setRotation(0);
     if (!canDrive()) return;
     send({ type: 'kickstand', action: 'deploy' });
     latched();
@@ -329,12 +339,12 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   // ---------- E-STOP ----------
 
   function eStop() {
-    send({ type: 'stop' });
+    const sent = send({ type: 'stop' });
     // The server stops drive and pole. Keep tracking held inputs until the driver releases them.
     lastSentNonZero = false;
     stopPole(undefined, { silent: true });
     latched();
-    onEStop?.();
+    onEStop?.(sent);
   }
   els.estop.addEventListener('pointerdown', (e) => { if (e.button <= 0) eStop(); });
   els.estop.addEventListener('click', (e) => { if (e.detail === 0) eStop(); });
@@ -371,6 +381,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     }
     if (DRIVE_CODES.has(e.code)) {
       e.preventDefault();
+      if (pausedTurn) setRotation(0);
       // The first keydown may have been in the message field before focus changed.
       if (canDrive() && !e.repeat && !keys.has(e.code)) {
         setRotation(0);
@@ -463,6 +474,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   els.joystick.addEventListener('pointerdown', (e) => {
     if (e.button > 0) return;
+    if (pausedTurn) setRotation(0);
     // A fresh press can replace a lost pointer only while motion is blocked.
     if (joy.pointerId !== null && (!needsNeutral || els.joystick.hasPointerCapture(joy.pointerId))) return;
     focused = true;
@@ -494,6 +506,10 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   function setGate(next) {
     const before = canDrive();
+    // Keep only the selected turn, never a pending press, manual drive or pole command.
+    const pause = rotation && next.retrying && before && performance.now() - lastRotation < gate.driveTimeoutMs
+      ? { turn: rotation, motionId: rotationId, clientId: gate.clientId, until: lastRotation + ROTATION_RECONNECT_MS }
+      : null;
     // The previous driver may have moved either way since the last height report.
     if (next.driver && next.connected && !(gate.driver && gate.connected)) {
       lastPoleStop.up = pendingStop();
@@ -512,12 +528,30 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     gate = { ...gate, ...next };
     const after = canDrive();
     const ctlEnabled = gate.connected && gate.driver && gate.robot;
+    if (before && !after) {
+      // The old video can time out while the reclaimed socket waits for its first frame.
+      halt({ keepTurn: pause ?? pausedTurn });
+    }
+    if (pausedTurn && (gate.ended || !gate.driver || !gate.robot || !gate.standing)) setRotation(0);
+    if (pausedTurn && gate.connected) {
+      const resume = gate.resumeRotation;
+      if (!resume || resume.clientId !== pausedTurn.clientId || resume.motionId !== pausedTurn.motionId ||
+          !(performance.now() < Math.min(resume.until, pausedTurn.until))) {
+        setRotation(0);
+      } else if (canRotate()) {
+        const { turn, motionId } = pausedTurn;
+        setRotation(turn);
+        tick(motionId);
+      }
+    }
     if (!gate.autoReady) {
       lastTap = null;
       if (pole.press) pole.press.second = false;
     }
     if (pole.source === 'auto' && (!gate.autoReady || atLimit(pole.dir))) stopPole();
-    els.rotateLeft.disabled = els.rotateRight.disabled = !ctlEnabled || !gate.standing || gate.stalled || !gate.autoReady;
+    const blocked = !ctlEnabled || !gate.standing || gate.stalled || !gate.autoReady;
+    els.rotateLeft.disabled = blocked && pausedTurn?.turn !== -1;
+    els.rotateRight.disabled = blocked && pausedTurn?.turn !== 1;
     if ((rotation || pendingTurn) && (!gate.standing || !gate.autoReady)) {
       setRotation(0);
       tick();
@@ -525,11 +559,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     for (const b of [els.poleUp, els.poleDown, els.park, els.stand]) b.disabled = !ctlEnabled;
     els.joystick.classList.toggle('disabled', !ctlEnabled);
     els.joystick.setAttribute('aria-disabled', String(!ctlEnabled));
-    els.estop.disabled = !gate.connected;   // E-STOP works in every role and robot state
-    if (before && !after) {
-      // Lost the right to drive (role change, socket loss, stall): stop now.
-      halt();
-    }
+    els.estop.disabled = !gate.connected && !pausedTurn;
   }
   setGate({});
 

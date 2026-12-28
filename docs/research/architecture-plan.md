@@ -307,7 +307,7 @@ The robot accepts drive and pole commands without video in this mode. Changing m
 | `ice` | `candidate: {candidate:string, sdpMid:string\|null, sdpMLineIndex:number\|null} \| null` | `null` = end of candidates |
 | `returnToText` | | Immediately revoke Congress driver video and show the last posted message, even if WebRTC renegotiation fails. Driver only. |
 | `displayText` | `text:string` | Only the driver in Congress mode can set the message. This also revokes video. The limit is 100 UTF-16 code units. Whitespace collapses to single spaces. Empty text clears the display. |
-| `drive` | `throttle:number[-1,1], turn:number[-1,1], refreshOnly?:bool, motionId?:number, stopId?:number` | Forward and right are positive. The driver sends 20 Hz while steering or rotating and one zero on stop. |
+| `drive` | `throttle:number[-1,1], turn:number[-1,1], refreshOnly?:bool, motionId?:number, stopId?:number, resumeFrom?:number` | Forward and right are positive. The driver sends 20 Hz while steering or rotating and one zero on stop. |
 | `pole` | `action:"up"\|"down"\|"stop", refreshOnly?:bool, motionId?:number` | The driver repeats up or down every 200 ms while holding the button or travelling to a limit. |
 | `kickstand` | `action:"deploy"\|"retract"` | driver only ("Park" / "Stand"); `deploy` stops and latches like `stop` (no `estop` message) |
 | `stop` | — | emergency all-stop; **any** role. Latches: the server ignores `drive` and `pole` up/down (pole stop still works) until the driver sends a neutral `drive` (throttle 0 and turn 0) after the stop. A driver change clears the latch. The server sends `estop` to every client |
@@ -329,7 +329,7 @@ cannot clear that stop. Older clients that omit `ackStops` still re-arm with a n
 
 | type | fields |
 |---|---|
-| `welcome` | `v:1, clientId:string, role:"driver"\|"viewer", iceServers:[{urls:string\|[string]}], secure:bool, limits:{driveHz:20, driveTimeoutMs:400, maxSpeed:number, maxTurn:number}, server:{name, version}, status:<status payload>` |
+| `welcome` | `v:1, clientId:string, role:"driver"\|"viewer", iceServers:[{urls:string\|[string]}], secure:bool, limits:{driveHz:20, driveTimeoutMs:400, maxSpeed:number, maxTurn:number}, server:{name, version}, status:<status payload>, resumeRotation?:{clientId:string, motionId:number, remainingMs:number}` |
 | `answer` | `sdp:string` |
 | `ice` | same shape as the client's |
 | `role` | `role, driverId:string\|null, driverName?:string, reason:"joined"\|"takeover"\|"released"\|"reclaimed"\|"left"` |
@@ -829,6 +829,13 @@ async function startRTC() {
 - **Joystick**: on-screen, pointer events with `setPointerCapture`, `touch-action: none`.
 - **Loop**: `setInterval(50 ms)` sends `drive` while input ≠ 0, then one zero.
 - The rotation arrows toggle a turn in place. Manual steering cancels the turn.
+- A dropped control socket stops all motion. For five seconds from its last accepted
+  turn command, the hub can echo the old client and motion IDs in a reclaiming driver's
+  `welcome`. A stop, Park, takeover, robot disconnect or server restart clears that record.
+  Only the original foreground tab with the matching toggle still selected may issue a
+  fresh turn within the remaining time. Its first command names the old motion in
+  `resumeFrom`. The hub checks the direction and deadline again on receipt. Tapping the
+  selected arrow cancels the pending turn. Manual drive and pole commands never resume.
 - When video is required, rotation and automatic pole travel wait for the first frame
   after each connection. A connected audio channel alone cannot enable them.
 - The pole buttons repeat `pole` every 200 ms. Release or cancel to stop. After a double-tap,
