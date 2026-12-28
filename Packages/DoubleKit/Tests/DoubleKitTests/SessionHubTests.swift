@@ -480,6 +480,44 @@ import Testing
         await hub.stop()
     }
 
+    @Test(arguments: [true, false])
+    func reconnectAfterVideoRefusesRestart(paused: Bool) async throws {
+        let media = FakeMedia()
+        let hub = await makeHub(media: media, config: HubConfig(requireCode: false, requireVideoForDriving: true))
+        let (driver, _, first) = try await joined(hub, key: "spinner")
+        let id = ClientID(try #require(first["clientId"] as? String))
+        media.emit(.peerState(id, .connected))
+        try await eventually { await hub.currentStatus().session.driverVideoConnected }
+        driver.receive(#"{"type":"drive","throttle":0,"turn":-1,"motionId":73}"#)
+        try await eventually { await robot.lastDrive.turn < 0 }
+
+        let (next, reader, welcome) = try await joined(hub, key: "spinner")
+        let offer = try #require(welcome["resumeRotation"] as? JSONObject)
+        let remaining = try #require(offer["remainingMs"] as? Int)
+        next.receive(#"{"type":"drive","throttle":0,"turn":-1,"motionId":74,"resumeFrom":73}"#)
+        next.receive(paused ? #"{"type":"drive","throttle":0,"turn":0,"motionId":74}"# : driveJSON(0, 0))
+        next.receive(#"{"type":"ping","t":1}"#)
+        _ = try await reader.next("pong")
+        #expect(await robot.lastDrive.turn == 0)
+        next.drop()
+        try await eventually { await hub.driverID == nil }
+        let (retry, _, greeting) = try await joined(hub, key: "spinner")
+        if paused {
+            let original = try #require(greeting["resumeRotation"] as? JSONObject)
+            #expect(original["clientId"] as? String == first["clientId"] as? String)
+            #expect(original["motionId"] as? Int == 73)
+            #expect(try #require(original["remainingMs"] as? Int) < remaining)
+            let retryID = ClientID(try #require(greeting["clientId"] as? String))
+            media.emit(.peerState(retryID, .connected))
+            try await eventually { await hub.currentStatus().session.driverVideoConnected }
+            retry.receive(#"{"type":"drive","throttle":0,"turn":-1,"motionId":75,"resumeFrom":73}"#)
+            try await eventually { await robot.lastDrive.turn < 0 }
+        } else {
+            #expect(greeting["resumeRotation"] == nil)
+        }
+        await hub.stop()
+    }
+
     @Test func delayedRotationResumeExpiresOnTheIPad() async throws {
         var timings = HubTimings.fast
         timings.rotationResumeWindow = .milliseconds(500)

@@ -40,6 +40,21 @@ public actor SessionHub {
         var countsAsMediaPeer: Bool { hasMedia && mediaState != .closed && mediaState != .failed }
     }
 
+    private struct Rotation {
+        let client: ClientID
+        let motion: Int
+        let turn: Double
+        let until: ContinuousClock.Instant
+        // A restart refused for missing video can be paused under its new ID.
+        var attemptedRestart: (client: ClientID, motion: Int)?
+
+        func matchesPause(from id: ClientID, motionId: Int?) -> Bool {
+            guard let motionId else { return false }
+            return (client == id && motion == motionId)
+                || (attemptedRestart?.client == id && attemptedRestart?.motion == motionId)
+        }
+    }
+
     private let robot: any RobotController
     private let media: (any MediaSignaling)?
     private let ipadStatusProvider: IPadStatusProvider
@@ -60,7 +75,7 @@ public actor SessionHub {
     private var driverGeneration = 0
     private var stopID = 0
     // A reconnect may identify the previous turn. The drive loop still stops on socket loss.
-    private var lastRotation: (client: ClientID, motion: Int, turn: Double, until: ContinuousClock.Instant)?
+    private var lastRotation: Rotation?
 
     /// Events for the app UI. One consumer; the oldest events are dropped if it falls behind.
     public nonisolated let events: AsyncStream<HubEvent>
@@ -364,13 +379,15 @@ public actor SessionHub {
             if roster.driverID == id, previousStop == stopID {
                 // A tagged pause and rejected repeats leave the original deadline intact,
                 // including repeats queued before the iPad's peer reports connected.
-                let taggedPause = throttle == 0 && turn == 0 && lastRotation?.client == id && lastRotation?.motion == motionId
+                let taggedPause = throttle == 0 && turn == 0 && lastRotation?.matchesPause(from: id, motionId: motionId) == true
                 let delayedRepeat = refreshOnly && throttle == 0 && turn != 0 && (result == .expired || result == .videoRequired)
-                let waitingForVideo = resumeFrom != nil && result == .videoRequired
                 if result == .accepted, let motionId, throttle == 0, turn != 0,
                    robotStatus.connected, robotStatus.kickstand == .retracted {
-                    lastRotation = (id, motionId, turn, receivedAt + timings.rotationResumeWindow)
-                } else if !taggedPause && !delayedRepeat && !waitingForVideo {
+                    lastRotation = Rotation(client: id, motion: motionId, turn: turn,
+                                            until: receivedAt + timings.rotationResumeWindow)
+                } else if resumeFrom != nil, result == .videoRequired, let motionId {
+                    lastRotation?.attemptedRestart = (id, motionId)
+                } else if !taggedPause && !delayedRepeat {
                     lastRotation = nil
                 }
             }
