@@ -32,7 +32,7 @@ final class MediaEngine: MediaSignaling {
     private(set) var isCapturing = false
     private(set) var thermalStepDown = false
 
-    var congressMode = false {
+    private(set) var congressMode = false {
         didSet {
             localVideo.isEnabled = !congressMode
             updateCapture()
@@ -49,7 +49,7 @@ final class MediaEngine: MediaSignaling {
 
     @ObservationIgnored private let factory: RTCPeerConnectionFactory
     @ObservationIgnored private let videoSource: RTCVideoSource
-    @ObservationIgnored private let localAudio: RTCAudioTrack
+    @ObservationIgnored private var localAudio: RTCAudioTrack?
     @ObservationIgnored private let capturer: any LocalCapturer
     @ObservationIgnored private var rotationTracker: RotationTracker?
     @ObservationIgnored private var peers: [ClientID: PeerSession] = [:]
@@ -68,7 +68,6 @@ final class MediaEngine: MediaSignaling {
         )
         videoSource = factory.videoSource()
         localVideo = factory.videoTrack(with: videoSource, trackId: "ipad-video")
-        localAudio = factory.audioTrack(with: factory.audioSource(with: nil), trackId: "ipad-audio")
         if let camera = CameraCapturer.frontCamera() {
             capturer = CameraCapturer(device: camera, delegate: videoSource, rotation: rotation)
             rotationTracker = RotationTracker(device: camera, source: rotation)
@@ -89,6 +88,21 @@ final class MediaEngine: MediaSignaling {
     }
 
     // MARK: Lifecycle
+
+    func configureMedia(_ config: HubConfig) {
+        congressMode = config.congressMode
+        if config.audioEnabled {
+            guard localAudio == nil else { return }
+            localAudio = factory.audioTrack(with: factory.audioSource(with: nil), trackId: "ipad-audio")
+        } else if localAudio != nil {
+            // End both directions immediately, even if a browser never renegotiates.
+            localAudio = nil
+            for client in peers.keys {
+                removePeer(client)
+                eventSink.yield(.peerState(client, .closed))
+            }
+        }
+    }
 
     /// The app is in the foreground: capture may run.
     func start() {

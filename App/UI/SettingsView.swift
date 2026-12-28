@@ -55,6 +55,7 @@ struct SettingsView: View {
             .pickerStyle(.segmented)
             Toggle("CCC Congress mode", isOn: $settings.congressMode)
             if settings.congressMode {
+                Toggle("Allow two-way audio", isOn: $settings.congressAudio)
                 Text("40C3 · Robot camera off. The driver can show a message or share their camera. Driving works without video. Changing modes stops the robot and reconnects browsers.")
                     .font(.custom("Hack-Regular", size: 15))
                     .foregroundStyle(CongressTheme.green)

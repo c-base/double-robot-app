@@ -69,12 +69,15 @@ export class RtcSession {
   #canSignal;
   #iceServers = [];
   #congressMode = false;
+  #audioEnabled = false;
   #localStream = null;
   #pc = null;
   #gen = 0;
   #pendingRemoteIce = [];
   #pendingLocalIce = [];
   #offerSent = false;
+  // The iPad can still have a peer after a local restart fails before sending its offer.
+  #mediaRequested = false;
   #restartTimer = 0;
   #offerFailures = 0;
   #answerTimer = 0;
@@ -102,13 +105,23 @@ export class RtcSession {
     this.#congressMode = congressMode;
     this.#iceServers = Array.isArray(iceServers) ? iceServers : [];
     this.#outstandingOffers = 0;
+    this.#mediaRequested = false;
     this.#offerFailures = 0;
   }
 
   /** Builds a fresh peer connection and sends an offer. Safe to call repeatedly. */
-  async start(localStream) {
+  async start(localStream, audioEnabled = this.#audioEnabled) {
+    this.#audioEnabled = audioEnabled;
     this.#localStream = localStream ?? null;
     this.close();
+    if (!audioEnabled && !localStream?.getVideoTracks().some((t) => t.readyState === 'live')) {
+      // Text-only sessions need no peer. Release a previous camera's slot on the iPad.
+      if (this.#mediaRequested) this.#send({ type: 'stopMedia' });
+      this.#mediaRequested = false;
+      this.#offerFailures = 0;
+      this.#state('idle');
+      return;
+    }
     if (typeof RTCPeerConnection !== 'function') {
       this.#state('unavailable', 'This browser has no WebRTC.');
       return;
@@ -125,7 +138,6 @@ export class RtcSession {
     this.#pc = pc;
     this.#pendingRemoteIce = [];
     this.#pendingLocalIce = [];
-    this.#offerSent = false;
     const remote = new MediaStream();
     this.#onRemoteStream(remote);
     this.#state('negotiating');
@@ -133,6 +145,7 @@ export class RtcSession {
     const stream = this.#localStream;
     let shareCamera = false;
     for (const kind of ['video', 'audio']) {
+      if (kind === 'audio' && !audioEnabled) continue;
       const track = stream?.getTracks().find((t) => t.kind === kind && t.readyState === 'live');
       const sendOnly = this.#congressMode && kind === 'video';
       if (sendOnly && !track) continue;
@@ -187,6 +200,7 @@ export class RtcSession {
         return;
       }
       this.#offerSent = true;
+      this.#mediaRequested = true;
       this.#outstandingOffers++;
       this.#answerTimer = setTimeout(() => {
         if (gen !== this.#gen || pc.signalingState !== 'have-local-offer') return;
@@ -218,7 +232,8 @@ export class RtcSession {
   /** Returns true when a server reply belongs to an older offer. */
   #isStaleReply() {
     this.#outstandingOffers = Math.max(0, this.#outstandingOffers - 1);
-    return this.#outstandingOffers > 0;
+    // A reply can arrive after closing the old peer but before sending its replacement offer.
+    return !this.#offerSent || this.#outstandingOffers > 0;
   }
 
   async handleAnswer(sdp) {
@@ -288,6 +303,7 @@ export class RtcSession {
     this.#gen++;
     const pc = this.#pc;
     this.#pc = null;
+    this.#offerSent = false;
     this.#pendingRemoteIce = [];
     this.#pendingLocalIce = [];
     if (pc) {

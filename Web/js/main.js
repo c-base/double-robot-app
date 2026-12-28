@@ -83,6 +83,7 @@ const state = {
   rtt: null,
   // media
   congressMode: null, // Hide the camera choice until the iPad reports its mode.
+  audioEnabled: false,
   acquiring: null,
   media: 'idle',           // see RtcSession
   mediaDetail: '',
@@ -179,6 +180,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     stall.rearm();
     requestWakeLock();
+    refreshJoinMode();
   }
 });
 
@@ -227,7 +229,11 @@ function handleMessage(m) {
   switch (m.type) {
     case 'welcome': {
       const congressMode = m.status?.session?.congressMode === true;
+      const audioEnabled = !congressMode || m.status.session.audioEnabled === true;
+      if (!audioEnabled) stopMicrophone();
       if (congressMode) {
+        // A newly enabled Congress microphone requires a visible choice before capture.
+        if (!state.audioEnabled) els.inSendMic.checked = false;
         stopCamera({ reconnecting: true });
         els.inSendCam.checked = false;
       }
@@ -242,9 +248,10 @@ function handleMessage(m) {
       update({
         conn: 'joined',
         congressMode,
+        audioEnabled,
         acquiring: null,
         insecureReason: state.acquiring
-          ? 'Reconnected during a permission request. Select the camera or microphone again to retry.'
+          ? 'Reconnected during a permission request. Select the device again to retry.'
           : state.insecureReason,
         retryInMs: 0,
         failedAttempts: 0,
@@ -284,9 +291,17 @@ function handleMessage(m) {
     case 'role':
       handleRole(m);
       break;
-    case 'status':
+    case 'status': {
+      const audioEnabled = !state.congressMode || m.session?.audioEnabled === true;
       update({ status: m, driverId: m.session?.driverId ?? null });
+      if (audioEnabled !== state.audioEnabled) {
+        if (!audioEnabled) stopMicrophone();
+        update({ audioEnabled });
+        // Keep the driver's turn and camera. Restoring audio never opens a microphone automatically.
+        rtc.start(state.localStream, audioEnabled).catch(console.error);
+      }
       break;
+    }
     case 'estop':
       handleEStop(m);
       break;
@@ -371,12 +386,14 @@ function promptForCode() {
       : 'This robot needs an access code. It is shown on the robot\'s screen.',
   });
   if (!already) queueMicrotask(() => { els.inCode.focus(); els.inCode.select(); });
+  refreshJoinMode();
 }
 
 // Close 4003: the same clientKey joined from another tab or window. Don't fight it; wait for
 // the user to press Reconnect (which in turn replaces the other one).
 function onReplaced() {
   rtc.close();
+  if (state.congressMode) stopMicrophone();
   update({ replaced: true });
 }
 
@@ -408,17 +425,32 @@ function describeMediaError(err) {
   }
 }
 
-// Only welcome authorizes the initial camera request. The mode on the join page can be stale.
+// Only welcome authorizes initial capture. The mode on the join page can be stale.
 let requestMediaOnJoin = false;
+let microphoneRequest = 0;
+function stopMicrophone() {
+  microphoneRequest++;
+  els.inSendMic.checked = false;
+  const stream = state.localStream;
+  if (stream?.getAudioTracks().length) {
+    stream.getAudioTracks().forEach((track) => track.stop());
+    setLocalStream(new MediaStream(stream.getVideoTracks()));
+  }
+  if (state.acquiring === 'audio') update({ acquiring: null });
+  update({ insecureReason: null, needsTapToPlay: false, autoplayMuted: false });
+}
+
 async function startMedia() {
   const { clientId, congressMode } = state;
   const request = requestMediaOnJoin;
   requestMediaOnJoin = false;
   if (request && !state.localStream && canCaptureMedia()) {
     const video = !congressMode && els.inSendCam.checked;
-    const audio = els.inSendMic.checked;
+    const audio = state.audioEnabled && els.inSendMic.checked;
+    const micRequest = microphoneRequest;
     update({ acquiring: video ? 'video' : audio ? 'audio' : null });
-    const isCurrent = () => state.conn === 'joined' && state.clientId === clientId && state.congressMode === congressMode;
+    const isCurrent = () => state.conn === 'joined' && state.clientId === clientId &&
+      state.congressMode === congressMode && (!audio || micRequest === microphoneRequest);
     const { stream, error } = await acquireLocalMedia({ video, audio }, isCurrent);
     if (!isCurrent()) {
       stream?.getTracks().forEach((t) => t.stop());
@@ -439,7 +471,7 @@ async function startMedia() {
   if (!canCaptureMedia()) {
     update({ insecureReason: congressMode ? null : 'Your camera and microphone are unavailable.' });
   }
-  await rtc.start(state.localStream);
+  await rtc.start(state.localStream, state.audioEnabled);
 }
 
 // Discard a pending permission result if the driver returned to text or lost control.
@@ -465,6 +497,7 @@ function returnToText() {
 
 /** Toggles a local track; if we don't have one yet, asks for it and renegotiates. */
 async function toggleLocal(kind) {
+  if (kind === 'audio' && !state.audioEnabled) return;
   const clientId = state.clientId;
   if (kind === 'video' && state.congressMode) {
     if (state.role !== 'driver') return;
@@ -482,9 +515,10 @@ async function toggleLocal(kind) {
   }
   if (state.acquiring || state.conn !== 'joined' || !canCaptureMedia()) return;
   update({ acquiring: kind });
-  const request = cameraRequest;
+  const request = kind === 'video' ? cameraRequest : microphoneRequest;
   const { stream: got, error } = await acquireLocalMedia({ video: kind === 'video', audio: kind === 'audio' });
-  if (clientId !== state.clientId || state.conn !== 'joined') {
+  if (clientId !== state.clientId || state.conn !== 'joined' ||
+      (kind === 'audio' && request !== microphoneRequest)) {
     got?.getTracks().forEach((t) => t.stop());
     return;
   }
@@ -514,6 +548,32 @@ async function toggleLocal(kind) {
 
 // ---------- Connect ----------
 
+// Until the socket joins, /mode is the only way to learn about changes on the iPad.
+let joinModeTimer;
+let fetchingMode = false;
+async function refreshJoinMode() {
+  clearTimeout(joinModeTimer);
+  if (!state.showConnect || document.hidden || fetchingMode) return;
+  fetchingMode = true;
+  try {
+    const response = await fetch('/mode', { signal: AbortSignal.timeout?.(5000) });
+    const mode = await response.text();
+    if (!state.showConnect || !['congress', 'normal'].includes(mode)) return;
+    const congressMode = mode === 'congress';
+    const audioEnabled = !congressMode || response.headers.get('X-Audio-Enabled') === 'true';
+    if (state.congressMode === congressMode && state.audioEnabled === audioEnabled) return;
+    // Keep the user's choices across refreshes. Only preselect the camera on initial load.
+    if (state.congressMode === null) els.inSendCam.checked = !congressMode && state.canCapture;
+    if (congressMode) els.inSendCam.checked = false;
+    update({ congressMode, audioEnabled });
+  } catch {
+    // The welcome message still enforces the current settings before any capture.
+  } finally {
+    fetchingMode = false;
+    if (state.showConnect && !document.hidden) joinModeTimer = setTimeout(refreshJoinMode, 3000);
+  }
+}
+
 async function onConnect(e) {
   e.preventDefault();
   if (state.connectBusy) return;
@@ -521,6 +581,8 @@ async function onConnect(e) {
   const code = els.inCode.value.trim();
   store.set('localStorage', 'double.name', name);
   store.set('localStorage', 'double.code', code);
+  // A silent Congress form stays receive-only even if the iPad changes mode before welcome.
+  if (state.congressMode && !state.audioEnabled) els.inSendMic.checked = false;
   requestMediaOnJoin = true;
   update({ name, code, connectBusy: true, connectError: null, insecureReason: null, acquiring: null });
 
@@ -555,10 +617,7 @@ async function requestWakeLock() {
 function wire() {
   els.inName.value = state.name;
   els.inCode.value = state.code;
-  if (!canCaptureMedia()) {
-    els.inSendCam.checked = false;
-    els.inSendMic.checked = false;
-  }
+  els.inSendMic.checked = state.canCapture;
   els.form.addEventListener('submit', (e) => {
     onConnect(e).catch((err) => {
       console.error('[main] connect failed', err);
@@ -666,11 +725,7 @@ window.addEventListener('unhandledrejection', (e) => {
 
 guardClientKey();
 wire();
-fetch('/mode').then((r) => r.text()).then((mode) => {
-  if (!state.showConnect || state.joinedOnce || !['congress', 'normal'].includes(mode)) return;
-  els.inSendCam.checked = mode === 'normal' && state.canCapture;
-  update({ congressMode: mode === 'congress' });
-}).catch(() => { /* Keep the camera unchecked until we know the mode. */ });
+refreshJoinMode();
 update({});
 
 // For debugging from the console.

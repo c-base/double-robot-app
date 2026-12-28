@@ -168,6 +168,8 @@ public actor SessionHub {
         if modeChanged {
             changingMode = true
             await closeSessions()
+        } else {
+            broadcastStatus(force: false)
         }
         while true {
             let latest = self.config
@@ -192,7 +194,8 @@ public actor SessionHub {
                 driverId: roster.driverID,
                 clients: roster.remoteCount,
                 mediaPeers: connections.values.count { $0.countsAsMediaPeer },
-                congressMode: config.congressMode
+                congressMode: config.congressMode,
+                audioEnabled: config.audioEnabled
             ),
             ts: (Date().timeIntervalSince1970 * 1000).rounded()
         )
@@ -261,6 +264,7 @@ public actor SessionHub {
 
     private enum PendingMedia: Sendable {
         case offer(sdp: String, cameraOffer: UUID?)
+        case stopMedia
         case ice(IceCandidate?)
     }
 
@@ -367,6 +371,11 @@ public actor SessionHub {
             return .offer(sdp: sdp, cameraOffer: token)
         case .ice(let candidate):
             return .ice(candidate)
+        case .stopMedia:
+            guard config.congressMode else { return nil }
+            connections[id]?.camera = .off
+            emitClients()
+            return .stopMedia
         }
         return nil
     }
@@ -379,6 +388,12 @@ public actor SessionHub {
             await handleOffer(sdp, from: id, cameraOffer: cameraOffer)
         case .ice(let candidate):
             await media?.handleRemoteCandidate(client: id, candidate: candidate)
+        case .stopMedia:
+            connections[id]?.hasMedia = false
+            connections[id]?.mediaState = nil
+            await media?.clientDidLeave(id)
+            emitClients()
+            broadcastStatus(force: false)
         }
     }
 

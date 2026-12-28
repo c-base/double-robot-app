@@ -7,6 +7,7 @@ import Foundation
 public enum ClientMessage: Sendable, Equatable, Decodable {
     case join(Join)
     case offer(sdp: String, shareCamera: Bool = false)
+    case stopMedia
     /// `nil` = end of candidates.
     case ice(IceCandidate?)
     /// `throttle` and `turn` in -1...1 (clamped on decode); forward and right are positive.
@@ -61,6 +62,8 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
                 sdp: try c.decode(String.self, forKey: .sdp),
                 shareCamera: try c.decodeIfPresent(Bool.self, forKey: .shareCamera) ?? false
             )
+        case "stopMedia":
+            self = .stopMedia
         case "ice":
             self = .ice(try c.decodeIfPresent(IceCandidate.self, forKey: .candidate))
         case "drive":
@@ -207,15 +210,20 @@ public struct SessionSummary: Sendable, Equatable, Codable {
     public var clients: Int
     public var mediaPeers: Int
     public var congressMode: Bool
+    public var audioEnabled: Bool
 
-    public init(driverId: ClientID? = nil, clients: Int = 0, mediaPeers: Int = 0, congressMode: Bool = false) {
+    public init(
+        driverId: ClientID? = nil, clients: Int = 0, mediaPeers: Int = 0,
+        congressMode: Bool = false, audioEnabled: Bool = true
+    ) {
         self.driverId = driverId
         self.clients = clients
         self.mediaPeers = mediaPeers
         self.congressMode = congressMode
+        self.audioEnabled = audioEnabled
     }
 
-    private enum CodingKeys: String, CodingKey { case driverId, clients, mediaPeers, congressMode }
+    private enum CodingKeys: String, CodingKey { case driverId, clients, mediaPeers, congressMode, audioEnabled }
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -223,6 +231,7 @@ public struct SessionSummary: Sendable, Equatable, Codable {
         try c.encode(clients, forKey: .clients)
         try c.encode(mediaPeers, forKey: .mediaPeers)
         try c.encode(congressMode, forKey: .congressMode)
+        try c.encode(audioEnabled, forKey: .audioEnabled)
     }
 }
 

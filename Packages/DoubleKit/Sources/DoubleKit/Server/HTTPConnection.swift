@@ -88,8 +88,10 @@ actor HTTPConnection {
         case "/ws":
             try await upgrade(request, leftover: leftover)
         case "/mode":
-            let mode = await context.hub.config.congressMode ? "congress" : "normal"
-            try await respond(methodAllowed(request) ?? .text(200, mode), head: isHead)
+            let config = await context.hub.config
+            let mode = config.congressMode ? "congress" : "normal"
+            let audio = HTTPHeader("X-Audio-Enabled", config.audioEnabled ? "true" : "false")
+            try await respond(methodAllowed(request) ?? .text(200, mode, headers: [audio]), head: isHead)
         case "/healthz":
             try await respond(methodAllowed(request) ?? .text(200, "ok\n"), head: isHead)
         case "/cert":

@@ -14,6 +14,8 @@ public struct HubConfig: Sendable, Equatable {
     /// hub has a `MediaSignaling` (never on the dev server) and never to the local pad.
     public var requireVideoForDriving: Bool
     public var congressMode: Bool
+    public var congressAudio: Bool
+    public var audioEnabled: Bool { !congressMode || congressAudio }
     /// Sent to browsers in `welcome.iceServers`.
     public var iceServers: [IceServer]
     /// Clients with media beyond this get `error media_full` before the engine is asked.
@@ -29,6 +31,7 @@ public struct HubConfig: Sendable, Equatable {
         accessCode: String = HubConfig.randomAccessCode(),
         requireVideoForDriving: Bool = true,
         congressMode: Bool = false,
+        congressAudio: Bool = false,
         iceServers: [IceServer] = [],
         maxMediaPeers: Int = 3,
         serverName: String = DoubleKitInfo.serverName
@@ -40,6 +43,7 @@ public struct HubConfig: Sendable, Equatable {
         self.accessCode = accessCode
         self.requireVideoForDriving = requireVideoForDriving
         self.congressMode = congressMode
+        self.congressAudio = congressAudio
         self.iceServers = iceServers
         self.maxMediaPeers = maxMediaPeers
         self.serverName = serverName
