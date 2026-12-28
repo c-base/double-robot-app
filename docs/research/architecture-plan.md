@@ -320,8 +320,9 @@ not expired. A repeat that arrives after the watchdog stops motion returns `moti
 The browser assigns each turn or pole movement a `motionId`. The server echoes that ID
 in the error so a delayed timeout can only stop the movement that expired.
 
-The browser joins with `ackStops: true`. After an emergency stop, it sends a neutral
-`drive` with the latest `estop.stopId`. A queued neutral or an earlier acknowledgement
+The browser joins with `ackStops: true`. After an emergency stop, it waits for the driver
+to release the joystick and all drive keys before sending a neutral `drive` with the
+latest `estop.stopId`. A queued neutral or an earlier acknowledgement
 cannot clear that stop. Older clients that omit `ackStops` still re-arm with a neutral drive.
 
 **Server → client**

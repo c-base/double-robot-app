@@ -82,6 +82,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   }
 
   const canDrive = () => gate.connected && gate.driver && gate.robot && !gate.stalled && focused && visible;
+  const steeringReleased = () => joy.pointerId === null && !Object.values(keys).some(Boolean);
   const boosting = () => shiftHeld || boostToggle;
 
   function setRotation(turn) {
@@ -94,8 +95,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   }
 
   function canRotate() {
-    return canDrive() && gate.autoReady && gate.standing && !needsNeutral && !rearmPending &&
-      joy.pointerId === null && !Object.values(keys).some(Boolean);
+    return canDrive() && gate.autoReady && gate.standing && !needsNeutral && !rearmPending && steeringReleased();
   }
 
   function bindRotation(button, turn) {
@@ -149,7 +149,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   function currentDrive() {
     const { throttle, turn } = rawInput();
     if (throttle === 0 && turn === 0) {
-      setNeedsNeutral(false);
+      // Opposite keys or a centered stick can produce zero while still held.
+      if (needsNeutral && steeringReleased()) setNeedsNeutral(false);
       return { throttle: 0, turn: 0 };
     }
     if (needsNeutral || rearmPending || !canDrive()) return { throttle: 0, turn: 0 };
@@ -171,6 +172,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     } else if (lastSentNonZero || (rearmPending && mayControl)) {
       // After losing the driver role or the robot the server has already stopped it. The zero
       // also re-arms a latched stop; until it goes out, currentDrive() stays at zero.
+      if (rearmPending && needsNeutral) return;
       if (mayControl && send({ type: 'drive', throttle: 0, turn: 0, stopId: rearmPending?.stopId })) {
         rearmPending = null;
       }
@@ -181,7 +183,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   // Release → zero goes out immediately rather than on the next tick.
   function inputChanged() {
     const d = currentDrive();
-    if (d.throttle === 0 && d.turn === 0 && lastSentNonZero) tick();
+    if (d.throttle === 0 && d.turn === 0 && (lastSentNonZero || rearmPending)) tick();
   }
 
   const driveTimer = setInterval(tick, DRIVE_INTERVAL_MS);
@@ -218,8 +220,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   function startPole(dir, source) {
     lastTap = null;
-    if (!canDrive() || rearmPending) return;
-    if (pole.dir === dir && pole.source !== 'auto') return;
+    if (!canDrive() || needsNeutral || rearmPending) return false;
+    if (pole.dir === dir && pole.source !== 'auto') return false;
     stopPole();
     pole = { dir, source, timer: 0, lastSent: performance.now(), motionId: nextMotionId++ };
     send({ type: 'pole', action: dir, motionId: pole.motionId });
@@ -235,6 +237,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     }, POLE_REPEAT_MS);
     const btn = dir === 'up' ? els.poleUp : els.poleDown;
     btn.classList.add('held');
+    return true;
   }
 
   function stopPole(source, { silent = false } = {}) {
@@ -259,11 +262,11 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
       if (btn.disabled || e.button > 0 || !canDrive()) return;
       e.preventDefault();
       btn.focus({ preventScroll: true });
-      if (cancelTravel() || pole.dir || rearmPending) return;
-      try { btn.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      if (cancelTravel() || pole.dir) return;
       const second = lastTap?.dir === dir && lastTap.type === e.pointerType &&
         e.timeStamp - lastTap.time <= TAP_MS;
-      startPole(dir, e.pointerId);
+      if (!startPole(dir, e.pointerId)) return;
+      try { btn.setPointerCapture(e.pointerId); } catch { /* ignore */ }
       pole.press = { time: e.timeStamp, x: e.clientX, y: e.clientY, second };
     });
     btn.addEventListener('pointerup', (e) => {
@@ -286,8 +289,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     // Keyboard activation (Enter on a focused button): a short nudge.
     btn.addEventListener('click', (e) => {
       if (e.detail !== 0 || btn.disabled || cancelTravel()) return;
-      startPole(dir, 'nudge');
-      setTimeout(() => stopPole('nudge'), POLE_NUDGE_MS);
+      if (startPole(dir, 'nudge')) setTimeout(() => stopPole('nudge'), POLE_NUDGE_MS);
     });
   }
   bindPole(els.poleUp, 'up');

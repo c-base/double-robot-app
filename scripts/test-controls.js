@@ -152,6 +152,38 @@
       tap(down);
       check(pole() === 'down', 'A stale height prevented travel after takeover');
       await until(() => pole() === 'stop' && height() === '0%', 'Takeover stopped short');
+
+      const key = (type, code) => window.dispatchEvent(new KeyboardEvent(type, { code }));
+      key('keydown', 'KeyW');
+      await until(() => drive()?.throttle > 0, 'No drive before viewer E-STOP');
+      other.send(JSON.stringify({ type: 'stop' }));
+      await until(() => window.__double.state.needsNeutral, 'Viewer E-STOP did not require release');
+      check(drive().stopId == null, 'The driver acknowledged E-STOP with a key still held');
+      const stopped = messages.length;
+      tap(up);
+      tap(up);
+      up.click();
+      key('keydown', 'KeyR');
+      key('keyup', 'KeyR');
+      key('keydown', 'KeyS');
+      key('keyup', 'KeyS');
+      await wait(250);
+      check(!messages.slice(stopped).some(m =>
+        m.type === 'pole' || (m.type === 'drive' && (m.stopId != null || m.turn || m.throttle))
+      ), 'Motion started before releasing the held drive key');
+      const stick = get('joystick');
+      const rect = stick.getBoundingClientRect();
+      stick.dispatchEvent(new PointerEvent('pointerdown', {
+        pointerId: 99, clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2,
+      }));
+      key('keyup', 'KeyW');
+      check(drive().stopId == null, 'A finger on the centered joystick re-armed motion');
+      stick.dispatchEvent(new PointerEvent('pointerup', { pointerId: 99 }));
+      check(drive().stopId != null, 'Release did not acknowledge the viewer E-STOP');
+      tap(up);
+      tap(up);
+      check(pole() === 'up', 'Pole travel stayed blocked after releasing the drive key');
+      tap(up);
     } finally {
       other.close();
     }
