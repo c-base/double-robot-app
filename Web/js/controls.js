@@ -61,6 +61,7 @@ export function createControls({ els, send, onEStop, onParkUnavailable, onBoostC
   let boostToggle = false;
   let rotation = 0;
   let pausedTurn = null;
+  let resumeSource = null;
   let nextMotionId = 1;
   let rotationId;
   let pendingTurn = null;
@@ -93,6 +94,7 @@ export function createControls({ els, send, onEStop, onParkUnavailable, onBoostC
 
   function setRotation(turn, paused = null) {
     if (!!pausedTurn !== !!paused) onRotationPause?.(!!paused);
+    if (!paused) resumeSource = null;
     pausedTurn = paused;
     pendingTurn = null;
     lastRotation = null;
@@ -511,16 +513,33 @@ export function createControls({ els, send, onEStop, onParkUnavailable, onBoostC
 
   // ---------- Gate ----------
 
+  function resumableTurn() {
+    const now = performance.now();
+    if (!rotation || lastRotation === null || now - lastRotation >= gate.driveTimeoutMs) return null;
+    return { turn: rotation, motionId: rotationId, clientId: gate.clientId,
+      pausedAt: now, until: lastRotation + ROTATION_RECONNECT_MS };
+  }
+
+  function reclaimRotation() {
+    const offer = gate.resumeRotation;
+    // If the previous socket lost the restart command, the hub still knows the original turn.
+    const source = offer && [pausedTurn, resumeSource].find(turn =>
+      turn && turn.clientId === offer.clientId && turn.motionId === offer.motionId);
+    if (!source || !(performance.now() < Math.min(offer.until, source.until))) {
+      setRotation(0);
+    } else if (canRotate()) {
+      setRotation(source.turn);
+      resumeSource = source;
+      tick(source.motionId);
+    }
+  }
+
   function setGate(next) {
     const before = canDrive();
     // Keep only the selected turn, never a pending press, manual drive or pole command.
     // The video timeout can fire before signaling notices missing pongs.
-    const now = performance.now();
     const interrupted = next.retrying || next.stalled || !next.autoReady;
-    const pause = rotation && interrupted && before && now - lastRotation < gate.driveTimeoutMs
-      ? { turn: rotation, motionId: rotationId, clientId: gate.clientId, pausedAt: now,
-          until: lastRotation + ROTATION_RECONNECT_MS }
-      : null;
+    const pause = interrupted && before ? resumableTurn() : null;
     // The previous driver may have moved either way since the last height report.
     if (next.driver && next.connected && !(gate.driver && gate.connected)) {
       lastPoleStop.up = pendingStop();
@@ -548,15 +567,7 @@ export function createControls({ els, send, onEStop, onParkUnavailable, onBoostC
       // A pong for a ping sent after the stop confirms the old socket survived.
       if (gate.confirmedAt > pausedTurn.pausedAt) setRotation(0);
     } else if (pausedTurn && gate.connected) {
-      const resume = gate.resumeRotation;
-      if (!resume || resume.clientId !== pausedTurn.clientId || resume.motionId !== pausedTurn.motionId ||
-          !(performance.now() < Math.min(resume.until, pausedTurn.until))) {
-        setRotation(0);
-      } else if (canRotate()) {
-        const { turn, motionId } = pausedTurn;
-        setRotation(turn);
-        tick(motionId);
-      }
+      reclaimRotation();
     }
     if (!gate.autoReady) {
       lastTap = null;
@@ -585,9 +596,9 @@ export function createControls({ els, send, onEStop, onParkUnavailable, onBoostC
     remoteStop: latched,
     motionExpired(motionId) {
       if (motionId == null) return false;
-      // A late reply to the old socket's refresh concerns a turn we already stopped.
+      // The watchdog may be the first sign of an outage. Only a new socket can resume.
       if (motionId === rotationId) {
-        setRotation(0);
+        setRotation(0, resumableTurn());
         tick();
       } else if (motionId === pole.motionId) {
         stopPole();

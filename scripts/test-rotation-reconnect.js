@@ -21,12 +21,17 @@
   const commands = [];
   let driver;
   let blockedSocket;
+  let dropResume = false;
   let offline = false;
   WebSocket.prototype.send = function (data) {
     const m = JSON.parse(data);
     if (m.type === 'join' && m.clientKey === state.clientKey) {
       if (offline) return this.close();
       driver = this;
+    }
+    if (this === driver && dropResume && m.resumeFrom != null) {
+      dropResume = false;
+      return this.close();
     }
     if (this === driver && (m.type === 'drive' || m.type === 'pole')) commands.push(m);
     if (this === blockedSocket) {
@@ -35,15 +40,27 @@
     }
     return send.call(this, data);
   };
+  function flush() {
+    for (const data of queued.splice(0)) send.call(blockedSocket, data);
+    blockedSocket = null;
+  }
   WebSocket.prototype.close = function (...args) {
     // A recovering link may drain the old socket before the new join reaches the iPad.
-    if (this === blockedSocket) {
-      blockedSocket = null;
-      for (const data of queued) send.call(this, data);
-    }
+    if (this === blockedSocket) flush();
     return close.apply(this, args);
   };
   const turning = () => commands.some(m => m.type === 'drive' && m.turn < 0 && !m.throttle && m.refreshOnly);
+  async function deliverExpiredRepeat() {
+    const repeat = queued.findIndex(data => JSON.parse(data).refreshOnly);
+    check(repeat !== -1, 'No delayed refresh to deliver');
+    let expired = false;
+    driver.addEventListener('message', e => {
+      if (JSON.parse(e.data).code === 'motion_expired') expired = true;
+    });
+    for (const data of queued.splice(0, repeat + 1)) send.call(driver, data);
+    await until(() => expired, 'The iPad did not reject the delayed refresh');
+    check(state.rotationPaused, 'Expired refresh cancelled a paused turn');
+  }
   async function disconnect(button = left) {
     const previous = state.clientId;
     driver.close();
@@ -102,6 +119,38 @@
     left.click();
     check(commands.at(-1).turn === 0, 'Could not stop resumed rotation');
 
+    // The restart can get lost even after the browser receives a valid welcome.
+    commands.length = 0;
+    left.click();
+    await until(turning, 'No rotation before repeated disconnects');
+    const beforeRetry = commands.find(m => m.turn).motionId;
+    dropResume = true;
+    await disconnect();
+    await until(turning, 'Lost turn when the first restart did not reach the iPad');
+    check(!dropResume && commands.find(m => m.turn).resumeFrom === beforeRetry, 'Lost original turn identity');
+    left.click();
+
+    // The watchdog may reject a late repeat before the video or socket timeout.
+    for (const reconnect of [true, false]) {
+      commands.length = 0;
+      left.click();
+      await until(turning, 'No rotation before delayed repeat');
+      blockedSocket = driver;
+      await wait(550);
+      await deliverExpiredRepeat();
+      if (reconnect) {
+        await disconnect();
+        await until(turning, 'No rotation after watchdog expiry followed by disconnect');
+        left.click();
+      } else {
+        commands.length = 0;
+        flush();
+        await until(() => !state.rotationPaused, 'The surviving socket did not clear the pause');
+        await wait(250);
+        check(!commands.some(m => m.turn), 'Watchdog expiry resumed on the same socket');
+      }
+    }
+
     if (state.status.session.requireVideo) {
       // When both links go silent, the frame timeout fires before the missing-pong timeout.
       const current = state.clientId;
@@ -116,15 +165,7 @@
       await until(() => state.videoStalled, 'Video did not stall');
       check(state.clientId === current && commands.at(-1).turn === 0, 'Stall did not stop rotation immediately');
       // One overdue repeat reaches the iPad before signaling abandons the old socket.
-      const repeat = queued.findIndex(data => JSON.parse(data).refreshOnly);
-      check(repeat !== -1, 'No delayed refresh to deliver');
-      let expired = false;
-      driver.addEventListener('message', e => {
-        if (JSON.parse(e.data).code === 'motion_expired') expired = true;
-      });
-      for (const data of queued.splice(0, repeat + 1)) send.call(driver, data);
-      await until(() => expired, 'The iPad did not reject the delayed refresh');
-      check(state.rotationPaused, 'Expired refresh cancelled a paused turn');
+      await deliverExpiredRepeat();
       commands.length = 0;
       await until(() => state.clientId !== current, 'No reconnect after missing pongs');
       await until(turning, 'Rotation lost when video stalled before socket loss');

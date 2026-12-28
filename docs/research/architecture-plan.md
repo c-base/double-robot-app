@@ -836,11 +836,13 @@ async function startRTC() {
   fresh turn within the remaining time. Its first command names the old motion in
   `resumeFrom`. The hub checks the direction and deadline again on receipt. Tapping the
   selected arrow cancels the pending turn. Manual drive and pole commands never resume.
-- If video stalls before the socket times out, the browser immediately sends a
+- If video stalls or a refresh expires before the socket times out, the browser sends a
   neutral drive tagged with the paused `motionId`. This stops the robot. Neither
   the tagged pause nor expired repeats change the original deadline. An untagged
   neutral cancels the turn. A pong for a ping sent after the pause clears the
   selection in the browser. Video recovery alone cannot resume a turn.
+- If another disconnect interrupts the restart command, the hub may still identify
+  the original turn. The tab can retry that turn only within its original deadline.
 - When video is required, rotation and automatic pole travel wait for the first frame
   after each connection. A connected audio channel alone cannot enable them.
 - The pole buttons repeat `pole` every 200 ms. Release or cancel to stop. After a double-tap,
