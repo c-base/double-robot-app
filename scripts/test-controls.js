@@ -109,6 +109,11 @@
       check(pressed(left) && pole() === 'up', 'Expected motion before editing a message');
       get('display-text').focus();
       check(!pressed(left) && drive().turn === 0 && pole() === 'stop', 'Typing must stop motion');
+      tapArrow(left);
+      check(pressed(left) && document.activeElement === left, 'Rotation must leave the message field');
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', bubbles: true }));
+      check(!pressed(left), 'Space must stop rotation after editing a message');
+      await wait(350);
     }
 
     left.click();

@@ -97,6 +97,8 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   function bindRotation(button, turn) {
     function toggle() {
       if (!canRotate()) return;
+      // Leave the message field so Space stops rotation after a tap.
+      button.focus({ preventScroll: true });
       setRotation(rotation === turn ? 0 : turn);
       tick();
     }
