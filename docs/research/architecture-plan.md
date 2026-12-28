@@ -829,10 +829,13 @@ async function startRTC() {
 - **Joystick**: on-screen, pointer events with `setPointerCapture`, `touch-action: none`.
 - **Loop**: `setInterval(50 ms)` sends `drive` while input ≠ 0, then one zero.
 - The rotation arrows toggle a turn in place. Manual steering cancels the turn.
+- When video is required, rotation and automatic pole travel wait for the first frame
+  after each connection. A connected audio channel alone cannot enable them.
 - The pole buttons repeat `pole` every 200 ms. Release or cancel to stop. After a double-tap,
   repeats continue until the pole reaches the limit, the driver taps either button or 15 seconds pass.
-  Each fresh height reading advances `poleSample`. After a driver change or reversal, the browser
-  waits at least one poll interval before trusting a limit. The reading must also follow
+  Each robot status packet advances `poleSample`, including retransmissions. The browser
+  requires matching limit reports at least one poll interval apart after a driver change or
+  reversal. The confirming report must also follow
   the reply to a ping sent after the change, so queued reports cannot stop a reversal.
 - On blur or when the page becomes hidden, stop motion and keep tracking held steering
   controls until release, even if E-STOP arrives later. If the browser missed a release,

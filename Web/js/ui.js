@@ -467,16 +467,25 @@ export function createUI(els) {
 export function createStallDetector(video, onChange, timeoutMs = 1000) {
   let lastFrame = 0;
   let hadVideo = false;
+  let hasCurrentFrame = false;
   let stalled = false;
   let rvfcHandle = 0;
-  let lastTime = -1;
+  let lastCount = 0;
 
   const hasRVFC = typeof video.requestVideoFrameCallback === 'function';
+  function frameCount() {
+    const quality = video.getVideoPlaybackQuality?.();
+    return quality ? quality.totalVideoFrames - quality.droppedVideoFrames : video.webkitDecodedFrameCount;
+  }
 
   function frame() {
     lastFrame = performance.now();
     hadVideo = true;
-    if (stalled) { stalled = false; onChange(false); }
+    if (!hasCurrentFrame || stalled) {
+      hasCurrentFrame = true;
+      stalled = false;
+      onChange(false);
+    }
   }
 
   function onRVFC() {
@@ -487,8 +496,10 @@ export function createStallDetector(video, onChange, timeoutMs = 1000) {
 
   const timer = setInterval(() => {
     if (!hasRVFC) {
-      // Fallback: currentTime advances while frames are presented.
-      if (video.currentTime !== lastTime && !video.paused) { lastTime = video.currentTime; frame(); }
+      // Audio alone can advance currentTime. Count video frames instead.
+      const count = frameCount();
+      if (count > lastCount && !video.paused && video.videoWidth) frame();
+      lastCount = count;
     }
     // Hidden tabs don't render frames; the controls stop driving there anyway.
     if (document.visibilityState === 'hidden') return;
@@ -499,15 +510,19 @@ export function createStallDetector(video, onChange, timeoutMs = 1000) {
   }, 200);
 
   return {
-    get hadVideo() { return hadVideo; },
+    get hasCurrentFrame() { return hasCurrentFrame; },
     /** Forget past frames, e.g. when the server says there's no media. */
     reset() {
       hadVideo = false;
+      hasCurrentFrame = false;
       if (stalled) { stalled = false; onChange(false); }
     },
     /** Re-arm after the <video> got a new source. */
     rearm() {
+      hasCurrentFrame = false;
+      onChange(stalled);
       lastFrame = performance.now();   // give frames a fresh second to show up
+      if (!hasRVFC) lastCount = frameCount();
       if (hasRVFC) {
         try { video.cancelVideoFrameCallback(rvfcHandle); } catch { /* ignore */ }
         rvfcHandle = video.requestVideoFrameCallback(onRVFC);

@@ -262,6 +262,16 @@
       tap(down);
       await wait(220);
       check(pole() === 'down', 'A missed poll made the old endpoint look current');
+      // The robot can retransmit an earlier 0% packet between two real readings.
+      for (const [i, value] of [0.10, 0, 0.06].entries()) {
+        const status = structuredClone(window.__double.state.status);
+        status.type = 'status';
+        status.robot.poleHeight = value;
+        status.robot.poleSample = poleSample + i + 1;
+        onMessage.call(driverSocket, new MessageEvent('message', { data: JSON.stringify(status) }));
+        await wait(0);
+      }
+      check(pole() === 'down', 'A retransmitted endpoint stopped the reversal');
     } finally {
       driverSocket.onmessage = onMessage;
     }

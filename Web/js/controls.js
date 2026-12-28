@@ -74,6 +74,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
   let pole = { dir: null, timer: 0, source: null };
   let lastTap = null;
   const lastPoleStop = { up: -Infinity, down: -Infinity };
+  let firstLimitAt = null;
   let lastHeightAt = -Infinity;
   let heightConfirmedAt = -Infinity;
 
@@ -216,7 +217,7 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
     const opposite = dir === 'up' ? 'down' : 'up';
     return gate.poleHeight === (dir === 'up' ? 1 : 0) &&
       heightConfirmedAt > lastPoleStop[opposite] &&
-      lastHeightAt - lastPoleStop[opposite] >= HEIGHT_POLL_MS;
+      firstLimitAt !== null && lastHeightAt - firstLimitAt >= HEIGHT_POLL_MS;
   }
 
   function startPole(dir, source) {
@@ -477,15 +478,20 @@ export function createControls({ els, send, onEStop, onBoostChange, onNeedsNeutr
 
   function setGate(next) {
     const before = canDrive();
-    // The hub repeats cached heights between replies, including during missed polls.
-    if (next.poleSample !== gate.poleSample || next.poleHeight !== gate.poleHeight) {
-      lastHeightAt = performance.now();
-      // WebSocket order puts this report after the last ping the server answered.
-      heightConfirmedAt = next.confirmedAt ?? -Infinity;
-    }
     // The previous driver may have moved either way since the last height report.
     if (next.driver && next.connected && !(gate.driver && gate.connected)) {
       lastPoleStop.up = lastPoleStop.down = performance.now();
+      firstLimitAt = null;
+    }
+    // The hub repeats cached heights between replies, including during missed polls.
+    if (next.poleSample !== gate.poleSample || next.poleHeight !== gate.poleHeight) {
+      // One status packet can be a retransmission. Require the same limit across polls.
+      const opposite = next.poleHeight === 0 ? 'up' : 'down';
+      if (next.poleHeight !== gate.poleHeight || lastHeightAt <= lastPoleStop[opposite]) firstLimitAt = null;
+      lastHeightAt = performance.now();
+      if (next.poleHeight === 0 || next.poleHeight === 1) firstLimitAt ??= lastHeightAt;
+      // WebSocket order puts this report after the last ping the server answered.
+      heightConfirmedAt = next.confirmedAt ?? -Infinity;
     }
     gate = { ...gate, ...next };
     const after = canDrive();

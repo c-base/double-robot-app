@@ -133,8 +133,9 @@ function update(patch) {
         poleSample: state.status?.robot?.poleSample,
         confirmedAt: state.confirmedAt,
         driveTimeoutMs: state.limits?.driveTimeoutMs ?? 400,
-        // Never queue hands-free motion while the video connection is being established.
-        autoReady: state.status?.session?.requireVideo === false || state.media === 'connected',
+        // A connected peer can carry audio without showing the robot camera.
+        autoReady: state.status?.session?.requireVideo === false ||
+          (state.media === 'connected' && state.hasRemoteVideo && stall.hasCurrentFrame),
         robot: state.status?.robot?.connected === true,
         keyboardPaused: state.keyboardPaused,
         stalled: !state.congressMode && state.videoStalled,
@@ -229,6 +230,7 @@ const rtc = new RtcSession({
   onRemoteStream: (stream) => syncRemoteTracks(stream),
   onMediaState(s, detail) {
     if (s === 'unavailable' || s === 'full') stall.reset();
+    if (s === 'connected') stall.rearm();
     update({ media: s, mediaDetail: detail });
   },
 });
