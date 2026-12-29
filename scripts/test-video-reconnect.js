@@ -16,6 +16,7 @@
     }
   };
   const send = WebSocket.prototype.send;
+  const stream = video.srcObject;
   const devices = navigator.mediaDevices;
   const capture = devices.getUserMedia;
   let prompts = 0;
@@ -30,6 +31,8 @@
         failCapture = () => reject(new DOMException('Device busy', 'NotReadableError'));
       });
     };
+    // Let the peer connect without presenting a frame from the robot camera.
+    video.srcObject = null;
     document.getElementById('in-send-cam').checked = true;
     document.getElementById('connect-form').requestSubmit();
     await until(() => failCapture, 'No initial capture request');
@@ -38,7 +41,24 @@
     sig.start();
     await until(() => state.clientId !== pending, 'Did not reconnect during capture');
     failCapture();
+    await until(() => state.media === 'connected', 'No peer after reconnect');
+    if (state.status.robot.serial !== 'SIM-0001') throw new Error('Use the simulated robot');
+    if (!state.status.session.requireVideo) throw new Error('Enable Require video for driving');
+    const left = document.getElementById('btn-rotate-left');
+    const pole = document.getElementById(state.status.robot.poleHeight > 0.5 ? 'btn-pole-down' : 'btn-pole-up');
+    document.getElementById('btn-stand').click();
+    await until(() => state.status.robot.kickstand === 'retracted', 'Could not stand');
+    left.click();
+    for (let i = 0; i < 2; i++) {
+      pole.dispatchEvent(new PointerEvent('pointerdown'));
+      pole.dispatchEvent(new PointerEvent('pointerup'));
+    }
+    if (!left.disabled || pole.classList.contains('held')) throw new Error('Automatic motion without a frame');
+    video.srcObject = stream;
+    video.muted = true;
+    await video.play();
     await until(() => video.videoWidth && video.currentTime > 0.3, 'No video after reconnect');
+    await until(() => !left.disabled, 'Rotation stayed disabled after the first frame');
     if (prompts !== 1) throw new Error('A stale request retried media capture');
     video.pause();
     await until(() => !stall.hidden, 'The paused video did not stall');
@@ -53,6 +73,7 @@
     if (stall.hidden) throw new Error('The stall cleared without a new frame');
     return 'Normal video stall survived reconnect';
   } finally {
+    if (!video.srcObject) video.srcObject = stream;
     devices.getUserMedia = capture;
     WebSocket.prototype.send = send;
     sig.start();

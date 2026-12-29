@@ -53,6 +53,7 @@ struct StatusHUD: View {
         }
         if let input = model.driveInput, input.result != .accepted, input.throttle != 0 || input.turn != 0 {
             switch input.result {
+            case .expired: return "blocked: rotation expired"
             case .videoRequired: return "blocked: no video"
             case .eStopped: return "blocked: E-STOP (release to re-arm)"
             default: return "blocked: not driver"

@@ -18,7 +18,7 @@ import Testing
     @Test func roundTrips() throws {
         let status = RobotStatus(
             connected: true, battery: 0.5, charging: true, fullyCharged: false, kickstand: .retracting,
-            poleHeight: 0.25, firmware: "22", serial: "10-004982", hardwareVersion: "4"
+            poleHeight: 0.25, poleSample: 42, firmware: "22", serial: "10-004982", hardwareVersion: "4"
         )
         let decoded = try JSONDecoder().decode(RobotStatus.self, from: JSONEncoder().encode(status))
         #expect(decoded == status)

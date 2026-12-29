@@ -94,13 +94,24 @@ private func readyLink(at time: ContinuousClock.Instant = t0) -> RobotLink {
         #expect(link.version?.bootloader == 3)
     }
 
+    @Test func onlyAStatusReplyRefreshesThePoleReading() {
+        var link = readyLink()
+        _ = link.receive(statusReply(), now: t0)
+        let first = link.status
+        _ = link.requestStatus(now: ms(1000))
+        #expect(link.status == first)
+        _ = link.receive(statusReply(), now: ms(1100))
+        #expect(link.status.poleHeight == first.poleHeight)
+        #expect(link.status.poleSample != first.poleSample)
+    }
+
     @Test func statusReplyMapsToRobotStatus() {
         var link = readyLink()
         let out = link.receive(statusReply(), now: t0)
         #expect(packets(out.bytes) == [DRPacket(ack: .ack, command: 0x20, data: [0x53])])
         #expect(link.status == RobotStatus(
             connected: true, battery: 0.24, charging: true, fullyCharged: false, kickstand: .deployed,
-            poleHeight: 0, firmware: "22", serial: "10-004982", hardwareVersion: "4"
+            poleHeight: 0, poleSample: 1, firmware: "22", serial: "10-004982", hardwareVersion: "4"
         ))
 
         _ = link.receive(statusReply(battery: 100, pole: 50, kickstand: 9, charging: 0, full: 1), now: t0)

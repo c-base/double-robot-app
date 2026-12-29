@@ -65,6 +65,8 @@ public struct HubTimings: Sendable, Equatable {
     public var statusInterval: Duration
     /// How long a dropped driver's `clientKey` can reclaim the role.
     public var reclaimGrace: Duration
+    /// Maximum age of the last accepted automatic turn on driver reclaim.
+    public var rotationResumeWindow: Duration
     public var driveInterval: Duration
     public var driveTimeout: Duration
     public var poleTimeout: Duration
@@ -76,6 +78,7 @@ public struct HubTimings: Sendable, Equatable {
         livenessTimeout: Duration = .seconds(5),
         statusInterval: Duration = .milliseconds(500),
         reclaimGrace: Duration = .seconds(15),
+        rotationResumeWindow: Duration = .seconds(5),
         driveInterval: Duration = .milliseconds(50),
         driveTimeout: Duration = .milliseconds(400),
         poleTimeout: Duration = .milliseconds(600),
@@ -85,6 +88,7 @@ public struct HubTimings: Sendable, Equatable {
         self.livenessTimeout = livenessTimeout
         self.statusInterval = statusInterval
         self.reclaimGrace = reclaimGrace
+        self.rotationResumeWindow = rotationResumeWindow
         self.driveInterval = driveInterval
         self.driveTimeout = driveTimeout
         self.poleTimeout = poleTimeout

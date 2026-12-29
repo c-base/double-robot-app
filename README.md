@@ -27,6 +27,12 @@ In the simulator the app uses a simulated robot and a test pattern instead of th
 default because the simulator's voice-processing unit tends to crash the app; try it with
 `make run-sim SIM_ARGS="-SimulatorAudio YES"`.
 
+To test the driver controls, run `make dev-server` and open `http://localhost:8080`.
+Before connecting, run [the controls test](scripts/test-controls.js) in the browser console.
+It drives the simulated robot and pauses the tab for 750 ms to test the watchdogs.
+Reload the page and run [the reconnect test](scripts/test-rotation-reconnect.js) to check
+short outages, cancellation and the five-second cutoff.
+
 The Xcode project is generated and not checked in. Edit `project.yml` instead.
 
 ### On a device
@@ -100,7 +106,27 @@ Open `https://<ipad-ip>:8443` (shown on the iPad's idle screen, along with a QR 
 access code; the QR code's URL already contains the code). Click **Connect**. The first browser
 to connect drives; others watch and can take over. Drive with W A S D or the arrow keys (Shift
 for full speed), Space stops, R / F move the pole, 1 stands up, 2 parks. You can also drag the
-on-screen joystick. In normal mode, the iPad shows the driver's camera full screen
+on-screen joystick.
+
+While the robot is standing, tap a curved arrow above the joystick to rotate in place.
+Tap the same arrow to stop or the other arrow to reverse. Moving the joystick or pressing a
+drive key cancels rotation.
+
+If the control connection drops, the robot stops. Rotation resumes automatically if
+the same tab reconnects, regains control and receives any required video within five
+seconds of the last accepted turn command. This includes time spent detecting the
+disconnect. If a brief stall stops rotation but the connection stays open, tap the
+arrow again to restart.
+
+Tap the lit arrow during the pause to cancel. Switching away from the tab, steering,
+an E-STOP or another driver taking over also cancels it. Tapping Park while offline
+cancels rotation locally. Tap Park again once connected to deploy the kickstand.
+Pole travel stays stopped.
+
+Hold a pole button to adjust the height. Double-tap it to raise or lower the pole all the way.
+Tap either pole button to stop early. E-STOP stops both rotation and pole movement.
+
+In normal mode, the iPad shows the driver's camera full screen
 and plays their audio. The certificate is self-signed, so the browser warns once per device; click
 through. Each checkout generates its own certificate in `Generated/` (git-ignored).
 

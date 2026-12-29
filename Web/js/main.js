@@ -81,6 +81,9 @@ const state = {
   status: null,            // last status payload
   limits: null,
   rtt: null,
+  confirmedAt: null,       // send time of the last ping the server answered
+  resumeRotation: null,    // previous turn recognized by the iPad on driver reclaim
+  rotationPaused: false,
   // media
   congressMode: null, // Hide the camera choice until the iPad reports its mode.
   audioEnabled: false,
@@ -126,7 +129,21 @@ function update(patch) {
       ui.render(state);
       controls?.setGate({
         connected: state.conn === 'joined',
+        retrying: state.conn === 'waiting' && !state.serverStopped,
+        ended: state.conn === 'stopped' || state.serverStopped,
+        clientId: state.clientId,
+        resumeRotation: state.resumeRotation,
         driver: state.role === 'driver',
+        standing: state.status?.robot?.kickstand === 'retracted',
+        poleHeight: state.status?.robot?.poleHeight,
+        poleSample: state.status?.robot?.poleSample,
+        statusAt: state.status?.ts,
+        confirmedAt: state.confirmedAt,
+        driveTimeoutMs: state.limits?.driveTimeoutMs ?? 400,
+        // Either peer can connect first. Wait for the iPad's drive gate and a local frame.
+        autoReady: state.status?.session?.requireVideo === false ||
+          (state.status?.session?.driverId === state.clientId && state.status?.session?.driverVideoConnected &&
+            state.media === 'connected' && state.hasRemoteVideo && stall.hasCurrentFrame),
         robot: state.status?.robot?.connected === true,
         keyboardPaused: state.keyboardPaused,
         stalled: !state.congressMode && state.videoStalled,
@@ -184,10 +201,12 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+let joinSentAt = 0;
 const sig = new Signaling({
   url: signalingURL(),
   makeJoin() {
-    const m = { type: 'join', v: 1, clientKey: state.clientKey, wantControl: state.wantControl };
+    joinSentAt = performance.now();
+    const m = { type: 'join', v: 1, clientKey: state.clientKey, wantControl: state.wantControl, ackStops: true };
     if (state.name) m.name = state.name;
     if (state.code) m.code = state.code;
     return m;
@@ -210,7 +229,7 @@ const sig = new Signaling({
       else if (info.closeCode === CLOSE.REPLACED) onReplaced();
     }
   },
-  onRtt(ms) { update({ rtt: ms }); },
+  onRtt(ms, sentAt) { update({ rtt: ms, confirmedAt: sentAt }); },
 });
 
 const send = (msg) => sig.send(msg);
@@ -221,6 +240,7 @@ const rtc = new RtcSession({
   onRemoteStream: (stream) => syncRemoteTracks(stream),
   onMediaState(s, detail) {
     if (s === 'unavailable' || s === 'full') stall.reset();
+    if (s === 'connected') stall.rearm();
     update({ media: s, mediaDetail: detail });
   },
 });
@@ -242,7 +262,8 @@ function handleMessage(m) {
         update({ keyboardPaused: true });
       }
       if (!congressMode || m.role !== 'driver') els.displayText.value = '';
-      if (congressMode || state.congressMode) stall.reset();
+      // When video is optional, start watching for stalls with the new camera's first frame.
+      if (congressMode || state.congressMode || m.status?.session?.requireVideo === false) stall.reset();
       const wasJoined = state.joinedOnce;
       const wasDriver = state.role === 'driver';
       update({
@@ -259,6 +280,10 @@ function handleMessage(m) {
         replaced: false,
         joinedOnce: true,
         clientId: m.clientId ?? null,
+        // Count time spent waiting for the welcome against the server's remaining window.
+        resumeRotation: m.resumeRotation ? {
+          ...m.resumeRotation, until: joinSentAt + m.resumeRotation.remainingMs,
+        } : null,
         role: m.role === 'driver' ? 'driver' : 'viewer',
         driverId: m.status?.session?.driverId ?? (m.role === 'driver' ? m.clientId : null),
         limits: m.limits ?? null,
@@ -350,7 +375,7 @@ let estopTimer = 0;
 // Someone (maybe us) pressed E-STOP. The server ignores drive until the driver releases the
 // controls, so stop every input loop now and make the user let go before driving again.
 function handleEStop(m) {
-  controls?.remoteStop();
+  controls?.remoteStop(m.stopId);
   const who = m.by === state.clientId ? 'you'
     : m.by === LOCAL_PAD_ID ? 'the local operator'
       : (m.byName || 'another user');
@@ -398,6 +423,7 @@ function onReplaced() {
 }
 
 function handleError(m) {
+  if (m.code === 'motion_expired' && !controls.motionExpired(m.motionId)) return;
   if (m.code === 'bad_code') {
     promptForCode();
     return;
@@ -634,7 +660,8 @@ function wire() {
     if (event.target === els.displayText) els.displayText.blur();
     resumeKeyboard();
   });
-  els.displayText.addEventListener('focus', () => controls.halt({ clearInputs: true }));
+  // Keep tracking held controls until their release, even while typing.
+  els.displayText.addEventListener('focus', () => controls.halt());
   els.displayText.addEventListener('blur', () => update({}));
   els.messageForm.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -655,6 +682,7 @@ function wire() {
 
   els.btnControl.addEventListener('click', () => {
     if (state.role === 'driver') {
+      controls.halt();
       update({ wantControl: false });
       send({ type: 'releaseControl' });
     } else {
@@ -697,6 +725,8 @@ function wire() {
   controls = createControls({
     els: {
       joystick: els.joystick,
+      rotateLeft: els.rotateLeft,
+      rotateRight: els.rotateRight,
       poleUp: els.poleUp,
       poleDown: els.poleDown,
       park: els.park,
@@ -705,11 +735,13 @@ function wire() {
       boost: els.btnBoost,
     },
     send,
-    onEStop() {
+    onEStop(sent) {
       els.estop.classList.add('flash');
       setTimeout(() => els.estop.classList.remove('flash'), 250);
-      ui.toast('Emergency stop sent.', 'error', 2500);
+      ui.toast(sent ? 'Emergency stop sent.' : 'Offline. Emergency stop could not be sent.', 'error', 2500);
     },
+    onParkUnavailable() { ui.toast('Park could not be sent. Check the kickstand.', 'warn'); },
+    onRotationPause(rotationPaused) { update({ rotationPaused }); },
     onBoostChange(on) { update({ boost: on }); },
     onNeedsNeutral(on) { update({ needsNeutral: on }); },
   });

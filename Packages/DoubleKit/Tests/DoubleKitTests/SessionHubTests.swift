@@ -154,6 +154,41 @@ import Testing
         await hub.stop()
     }
 
+    @Test func delayedRefreshCannotRestartMotionAfterWatchdogStop() async throws {
+        let hub = await makeHub()
+        let (driver, reader, _) = try await joined(hub, key: "d")
+        let rotate = #"{"type":"drive","throttle":0,"turn":-1,"refreshOnly":true,"motionId":41}"#
+        let raise = #"{"type":"pole","action":"up","refreshOnly":true,"motionId":42}"#
+        driver.receive(driveJSON(0, -1))
+        driver.receive(#"{"type":"pole","action":"up"}"#)
+        try await eventually { await robot.lastDrive.turn < 0 }
+        try await eventually { await robot.poleActions.last == .up }
+        // Timely repeats keep both motions active beyond their original deadlines.
+        for _ in 0..<7 {
+            try await Task.sleep(for: .milliseconds(100))
+            driver.receive(rotate)
+            driver.receive(raise)
+        }
+        #expect(await robot.lastDrive.turn < 0)
+        #expect(await robot.poleActions.last == .up)
+        try await eventually { await robot.lastDrive.turn == 0 }
+        try await eventually { await robot.poleActions.last == .stop }
+
+        driver.receive(rotate)
+        driver.receive(raise)
+        for id in [41, 42] {
+            let error = try await reader.next("error")
+            #expect(error["code"] as? String == "motion_expired")
+            #expect(error["motionId"] as? Int == id)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await robot.lastDrive.turn == 0)
+        #expect(await robot.poleActions.last == .stop)
+        driver.receive(driveJSON(0, 1))
+        try await eventually { await robot.lastDrive.turn > 0 }
+        await hub.stop()
+    }
+
     @Test func viewerCannotDrive() async throws {
         let hub = await makeHub()
         _ = try await joined(hub, key: "d")
@@ -178,6 +213,48 @@ import Testing
         try await eventually { await robot.stopCount > stops }
         #expect(await robot.lastDrive == (0, 0))
         #expect(await hub.driverID != nil)  // the driver keeps the role
+        await hub.stop()
+    }
+
+    @Test func queuedReversalCannotAcknowledgeAViewerStop() async throws {
+        let hub = await makeHub()
+        let (driver, reader) = connect(hub)
+        driver.receive(#"{"type":"join","v":1,"clientKey":"driver","wantControl":true,"ackStops":true}"#)
+        _ = try await reader.next("welcome")
+        let (viewer, _, _) = try await joined(hub, key: "viewer", wantControl: false)
+        driver.receive(driveJSON(0, -1))
+        try await eventually { await robot.lastDrive.turn < 0 }
+
+        viewer.receive(#"{"type":"stop"}"#)
+        let first = try await reader.next("estop")
+        // The driver pressed the other arrow before the stop reached their browser.
+        driver.receive(driveJSON(0, 0))
+        driver.receive(driveJSON(0, 1))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await robot.lastDrive.turn == 0)
+
+        let oldID = try #require(first["stopId"] as? Int)
+        viewer.receive(#"{"type":"stop"}"#)
+        let stop = try await reader.next("estop")
+        let id = try #require(stop["stopId"] as? Int)
+        driver.receive(#"{"type":"drive","throttle":0,"turn":0,"stopId":\#(oldID)}"#)
+        driver.receive(driveJSON(0, 1))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await robot.lastDrive.turn == 0)
+
+        driver.receive(#"{"type":"drive","throttle":0,"turn":0,"stopId":\#(id)}"#)
+        driver.receive(driveJSON(0, 1))
+        try await eventually { await robot.lastDrive.turn > 0 }
+
+        // The iPad HUD needs the reason each attempted reversal was blocked.
+        var reversals: [DriveInputResult] = []
+        for await event in hub.events {
+            if case .driveInput(let input) = event, input.turn == 1 {
+                reversals.append(input.result)
+                if input.result == .accepted { break }
+            }
+        }
+        #expect(reversals == [.eStopped, .eStopped, .accepted])
         await hub.stop()
     }
 
@@ -285,6 +362,180 @@ import Testing
         let role = try await viewerReader.next("role")
         #expect(role["reason"] as? String == "reclaimed")
         #expect(role["driverId"] as? String == welcome["clientId"] as? String)
+        await hub.stop()
+    }
+
+    enum Interruption: CaseIterable { case none, stop, takeover, robotDisconnect }
+
+    @Test(arguments: Interruption.allCases)
+    func rotationReclaimStopsUntilTheDriverReturns(interruption: Interruption) async throws {
+        let hub = await makeHub()
+        let (driver, _, first) = try await joined(hub, key: "spinner")
+        let (viewer, reader, _) = try await joined(hub, key: "viewer", wantControl: false)
+        driver.receive(#"{"type":"drive","throttle":0,"turn":-1,"motionId":73}"#)
+        try await eventually { await robot.lastDrive.turn < 0 }
+        driver.drop()
+        _ = try await reader.next("role")
+        try await eventually { await robot.lastDrive.turn == 0 }
+        switch interruption {
+        case .none:
+            break
+        case .stop:
+            viewer.receive(#"{"type":"stop"}"#)
+            _ = try await reader.next("estop")
+        case .takeover:
+            viewer.receive(#"{"type":"takeControl"}"#)
+            _ = try await reader.next("role")
+            viewer.receive(#"{"type":"releaseControl"}"#)
+            _ = try await reader.next("role")
+        case .robotDisconnect:
+            let original = await robot.status
+            await robot.setStatus(.disconnected)
+            try await eventually { await !hub.currentStatus().robot.connected }
+            await robot.setStatus(original)
+            try await eventually { await hub.currentStatus().robot.connected }
+        }
+        let (next, _, welcome) = try await joined(hub, key: "spinner")
+        let resume = welcome["resumeRotation"] as? JSONObject
+        #expect(await robot.lastDrive.turn == 0)
+        if interruption != .none {
+            #expect(resume == nil)
+        } else {
+            #expect(resume?["clientId"] as? String == first["clientId"] as? String)
+            #expect(resume?["motionId"] as? Int == 73)
+            let remaining = try #require(resume?["remainingMs"] as? Int)
+            #expect((1...5000).contains(remaining))
+            next.receive(#"{"type":"drive","throttle":0,"turn":-1,"motionId":74,"resumeFrom":73}"#)
+            try await eventually { await robot.lastDrive.turn < 0 }
+        }
+        await hub.stop()
+    }
+
+    enum Backlog: CaseIterable { case refresh, videoPause, manualStop }
+
+    @Test(arguments: Backlog.allCases)
+    func queuedCommandsCannotRestartOrExtendRotation(backlog: Backlog) async throws {
+        let hub = await makeHub()
+        let (driver, reader, _) = try await joined(hub, key: "spinner")
+        driver.receive(#"{"type":"drive","throttle":0,"turn":1,"motionId":73}"#)
+        try await eventually { await robot.lastDrive.turn > 0 }
+        try await eventually { await robot.lastDrive.turn == 0 }
+        driver.receive(#"{"type":"drive","throttle":0,"turn":1,"motionId":73,"refreshOnly":true}"#)
+        #expect(try await reader.next("error")["code"] as? String == "motion_expired")
+        switch backlog {
+        case .refresh: break
+        case .videoPause:
+            driver.receive(#"{"type":"drive","throttle":0,"turn":0,"motionId":73}"#)
+        case .manualStop:
+            driver.receive(#"{"type":"drive","throttle":0,"turn":0}"#)
+        }
+        driver.receive(#"{"type":"ping","t":1}"#)
+        _ = try await reader.next("pong")
+        #expect(await robot.lastDrive.turn == 0)
+        let (_, _, welcome) = try await joined(hub, key: "spinner")
+        let resume = welcome["resumeRotation"] as? JSONObject
+        if backlog == .manualStop {
+            #expect(resume == nil)
+        } else {
+            #expect(resume?["motionId"] as? Int == 73)
+            let remaining = try #require(resume?["remainingMs"] as? Int)
+            #expect((1...4600).contains(remaining))
+        }
+        await hub.stop()
+    }
+
+    @Test(arguments: [true, false])
+    func rotationResumeWaitsForDriverVideo(browserReadyFirst: Bool) async throws {
+        let media = FakeMedia()
+        let hub = await makeHub(media: media, config: HubConfig(requireCode: false, requireVideoForDriving: true))
+        let (driver, _, first) = try await joined(hub, key: "spinner")
+        let id = ClientID(try #require(first["clientId"] as? String))
+        media.emit(.peerState(id, .connected))
+        try await eventually { await hub.clients().first?.mediaState == .connected }
+        driver.receive(#"{"type":"drive","throttle":0,"turn":-1,"motionId":73}"#)
+        try await eventually { await robot.lastDrive.turn < 0 }
+        driver.drop()
+        try await eventually { await hub.driverID == nil }
+        let (next, reader, welcome) = try await joined(hub, key: "spinner")
+        let nextID = ClientID(try #require(welcome["clientId"] as? String))
+        let status = try #require(welcome["status"] as? JSONObject)
+        #expect((status["session"] as? JSONObject)?["driverVideoConnected"] as? Bool == false)
+        let restart = #"{"type":"drive","throttle":0,"turn":-1,"motionId":74,"resumeFrom":73}"#
+        if browserReadyFirst {
+            next.receive(restart)
+            next.receive(#"{"type":"drive","throttle":0,"turn":-1,"motionId":74,"refreshOnly":true}"#)
+            next.receive(#"{"type":"ping","t":1}"#)
+            _ = try await reader.next("pong")
+            #expect(await robot.lastDrive.turn == 0)
+        }
+        media.emit(.peerState(nextID, .connected))
+        try await eventually {
+            reader.all("status").contains {
+                ($0["session"] as? JSONObject)?["driverVideoConnected"] as? Bool == true
+            }
+        }
+        #expect(await robot.lastDrive.turn == 0)
+        next.receive(restart)
+        try await eventually { await robot.lastDrive.turn < 0 }
+        await hub.stop()
+    }
+
+    @Test(arguments: [true, false])
+    func reconnectAfterVideoRefusesRestart(paused: Bool) async throws {
+        let media = FakeMedia()
+        let hub = await makeHub(media: media, config: HubConfig(requireCode: false, requireVideoForDriving: true))
+        let (driver, _, first) = try await joined(hub, key: "spinner")
+        let id = ClientID(try #require(first["clientId"] as? String))
+        media.emit(.peerState(id, .connected))
+        try await eventually { await hub.currentStatus().session.driverVideoConnected }
+        driver.receive(#"{"type":"drive","throttle":0,"turn":-1,"motionId":73}"#)
+        try await eventually { await robot.lastDrive.turn < 0 }
+
+        let (next, reader, welcome) = try await joined(hub, key: "spinner")
+        let offer = try #require(welcome["resumeRotation"] as? JSONObject)
+        let remaining = try #require(offer["remainingMs"] as? Int)
+        next.receive(#"{"type":"drive","throttle":0,"turn":-1,"motionId":74,"resumeFrom":73}"#)
+        next.receive(paused ? #"{"type":"drive","throttle":0,"turn":0,"motionId":74}"# : driveJSON(0, 0))
+        next.receive(#"{"type":"ping","t":1}"#)
+        _ = try await reader.next("pong")
+        #expect(await robot.lastDrive.turn == 0)
+        next.drop()
+        try await eventually { await hub.driverID == nil }
+        let (retry, _, greeting) = try await joined(hub, key: "spinner")
+        if paused {
+            let original = try #require(greeting["resumeRotation"] as? JSONObject)
+            #expect(original["clientId"] as? String == first["clientId"] as? String)
+            #expect(original["motionId"] as? Int == 73)
+            #expect(try #require(original["remainingMs"] as? Int) < remaining)
+            let retryID = ClientID(try #require(greeting["clientId"] as? String))
+            media.emit(.peerState(retryID, .connected))
+            try await eventually { await hub.currentStatus().session.driverVideoConnected }
+            retry.receive(#"{"type":"drive","throttle":0,"turn":-1,"motionId":75,"resumeFrom":73}"#)
+            try await eventually { await robot.lastDrive.turn < 0 }
+        } else {
+            #expect(greeting["resumeRotation"] == nil)
+        }
+        await hub.stop()
+    }
+
+    @Test func delayedRotationResumeExpiresOnTheIPad() async throws {
+        var timings = HubTimings.fast
+        timings.rotationResumeWindow = .milliseconds(500)
+        let hub = await makeHub(timings: timings)
+        let (driver, _, _) = try await joined(hub, key: "spinner")
+        driver.receive(#"{"type":"drive","throttle":0,"turn":1,"motionId":73}"#)
+        try await eventually { await robot.lastDrive.turn > 0 }
+        driver.drop()
+        try await eventually { await hub.driverID == nil }
+        let (next, reader, welcome) = try await joined(hub, key: "spinner")
+        #expect(welcome["resumeRotation"] != nil)
+        try await Task.sleep(for: timings.rotationResumeWindow)
+        next.receive(#"{"type":"drive","throttle":0,"turn":1,"motionId":74,"resumeFrom":73}"#)
+        next.receive(#"{"type":"ping","t":1}"#)
+        _ = try await reader.next("pong")
+        #expect(reader.all("error").first?["code"] as? String == "motion_expired")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await robot.lastDrive.turn == 0)
         await hub.stop()
     }
 
@@ -644,6 +895,8 @@ import Testing
         let media = FakeMedia()
         let hub = await makeHub(media: media, config: HubConfig(requireCode: false, requireVideoForDriving: true))
         let (driver, _, welcome) = try await joined(hub, key: "d")
+        let status = try #require(welcome["status"] as? JSONObject)
+        #expect((status["session"] as? JSONObject)?["requireVideo"] as? Bool == true)
         let id = ClientID(try #require(welcome["clientId"] as? String))
 
         driver.receive(driveJSON(1, 0))

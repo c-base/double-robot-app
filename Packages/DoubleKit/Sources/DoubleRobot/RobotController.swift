@@ -72,6 +72,8 @@ public struct RobotStatus: Sendable, Equatable, Codable {
     public var kickstand: KickstandState
     /// Pole extension, 0 (down) ... 1 (fully up).
     public var poleHeight: Double?
+    /// Advances on each height reading, even when the pole hasn't moved.
+    public var poleSample: Int?
     public var firmware: String?
     public var serial: String?
     public var hardwareVersion: String?
@@ -83,6 +85,7 @@ public struct RobotStatus: Sendable, Equatable, Codable {
         fullyCharged: Bool = false,
         kickstand: KickstandState = .unknown,
         poleHeight: Double? = nil,
+        poleSample: Int? = nil,
         firmware: String? = nil,
         serial: String? = nil,
         hardwareVersion: String? = nil
@@ -93,6 +96,7 @@ public struct RobotStatus: Sendable, Equatable, Codable {
         self.fullyCharged = fullyCharged
         self.kickstand = kickstand
         self.poleHeight = poleHeight
+        self.poleSample = poleSample
         self.firmware = firmware
         self.serial = serial
         self.hardwareVersion = hardwareVersion
@@ -101,7 +105,7 @@ public struct RobotStatus: Sendable, Equatable, Codable {
     public static let disconnected = RobotStatus()
 
     private enum CodingKeys: String, CodingKey {
-        case connected, battery, charging, fullyCharged, kickstand, poleHeight, firmware, serial, hardwareVersion
+        case connected, battery, charging, fullyCharged, kickstand, poleHeight, poleSample, firmware, serial, hardwareVersion
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -112,6 +116,7 @@ public struct RobotStatus: Sendable, Equatable, Codable {
         try c.encode(fullyCharged, forKey: .fullyCharged)
         try c.encode(kickstand, forKey: .kickstand)
         try c.encode(poleHeight, forKey: .poleHeight)
+        try c.encodeIfPresent(poleSample, forKey: .poleSample)
         try c.encodeIfPresent(firmware, forKey: .firmware)
         try c.encodeIfPresent(serial, forKey: .serial)
         try c.encodeIfPresent(hardwareVersion, forKey: .hardwareVersion)

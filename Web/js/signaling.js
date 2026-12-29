@@ -122,7 +122,7 @@ export class Signaling {
       if (!msg || typeof msg.type !== 'string') return;
       if (msg.type === 'pong') {
         this.#lastPong = performance.now();
-        if (typeof msg.t === 'number') this.#onRtt?.(Math.max(0, performance.now() - msg.t));
+        if (typeof msg.t === 'number') this.#onRtt?.(Math.max(0, performance.now() - msg.t), msg.t);
         return;
       }
       if (msg.type === 'welcome') {

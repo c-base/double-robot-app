@@ -11,8 +11,9 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
     /// `nil` = end of candidates.
     case ice(IceCandidate?)
     /// `throttle` and `turn` in -1...1 (clamped on decode); forward and right are positive.
-    case drive(throttle: Double, turn: Double)
-    case pole(PoleAction)
+    case drive(throttle: Double, turn: Double, refreshOnly: Bool = false, stopId: Int? = nil,
+               motionId: Int? = nil, resumeFrom: Int? = nil)
+    case pole(PoleAction, refreshOnly: Bool = false, motionId: Int? = nil)
     case kickstand(KickstandAction)
     case displayText(String)
     case returnToText
@@ -27,18 +28,24 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
         public var name: String?
         public var code: String?
         public var wantControl: Bool
+        public var ackStops: Bool
 
-        public init(v: Int = 1, clientKey: String, name: String? = nil, code: String? = nil, wantControl: Bool) {
+        public init(
+            v: Int = 1, clientKey: String, name: String? = nil, code: String? = nil,
+            wantControl: Bool, ackStops: Bool = false
+        ) {
             self.v = v
             self.clientKey = clientKey
             self.name = name
             self.code = code
             self.wantControl = wantControl
+            self.ackStops = ackStops
         }
     }
 
     private enum CodingKeys: String, CodingKey {
-        case type, v, clientKey, name, code, wantControl, sdp, shareCamera, candidate, throttle, turn, action, t, text
+        case type, v, clientKey, name, code, wantControl, sdp, shareCamera, candidate,
+            throttle, turn, action, t, text, refreshOnly, ackStops, stopId, motionId, resumeFrom
     }
 
     public init(from decoder: any Decoder) throws {
@@ -55,7 +62,8 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
                 clientKey: clientKey,
                 name: try c.decodeIfPresent(String.self, forKey: .name).map { String($0.prefix(64)) },
                 code: try c.decodeIfPresent(String.self, forKey: .code),
-                wantControl: try c.decodeIfPresent(Bool.self, forKey: .wantControl) ?? false
+                wantControl: try c.decodeIfPresent(Bool.self, forKey: .wantControl) ?? false,
+                ackStops: try c.decodeIfPresent(Bool.self, forKey: .ackStops) ?? false
             ))
         case "offer":
             self = .offer(
@@ -72,9 +80,19 @@ public enum ClientMessage: Sendable, Equatable, Decodable {
             guard throttle.isFinite, turn.isFinite else {
                 throw DecodingError.dataCorruptedError(forKey: .throttle, in: c, debugDescription: "not finite")
             }
-            self = .drive(throttle: throttle.clamped(to: -1...1), turn: turn.clamped(to: -1...1))
+            self = .drive(
+                throttle: throttle.clamped(to: -1...1), turn: turn.clamped(to: -1...1),
+                refreshOnly: try c.decodeIfPresent(Bool.self, forKey: .refreshOnly) ?? false,
+                stopId: try c.decodeIfPresent(Int.self, forKey: .stopId),
+                motionId: try c.decodeIfPresent(Int.self, forKey: .motionId),
+                resumeFrom: try c.decodeIfPresent(Int.self, forKey: .resumeFrom)
+            )
         case "pole":
-            self = .pole(try c.decode(PoleAction.self, forKey: .action))
+            self = .pole(
+                try c.decode(PoleAction.self, forKey: .action),
+                refreshOnly: try c.decodeIfPresent(Bool.self, forKey: .refreshOnly) ?? false,
+                motionId: try c.decodeIfPresent(Int.self, forKey: .motionId)
+            )
         case "kickstand":
             self = .kickstand(try c.decode(KickstandAction.self, forKey: .action))
         case "displayText":
@@ -125,6 +143,7 @@ public enum ErrorCode: String, Sendable, Codable, CaseIterable, Error {
     case notDriver = "not_driver"
     case mediaFull = "media_full"
     case mediaUnavailable = "media_unavailable"
+    case motionExpired = "motion_expired"
     case robotDisconnected = "robot_disconnected"
     case takeoverDisabled = "takeover_disabled"
     case offerFailed = "offer_failed"
@@ -211,19 +230,26 @@ public struct SessionSummary: Sendable, Equatable, Codable {
     public var mediaPeers: Int
     public var congressMode: Bool
     public var audioEnabled: Bool
+    public var requireVideo: Bool
+    public var driverVideoConnected: Bool
 
     public init(
         driverId: ClientID? = nil, clients: Int = 0, mediaPeers: Int = 0,
-        congressMode: Bool = false, audioEnabled: Bool = true
+        congressMode: Bool = false, audioEnabled: Bool = true, requireVideo: Bool = false,
+        driverVideoConnected: Bool = false
     ) {
         self.driverId = driverId
         self.clients = clients
         self.mediaPeers = mediaPeers
         self.congressMode = congressMode
         self.audioEnabled = audioEnabled
+        self.requireVideo = requireVideo
+        self.driverVideoConnected = driverVideoConnected
     }
 
-    private enum CodingKeys: String, CodingKey { case driverId, clients, mediaPeers, congressMode, audioEnabled }
+    private enum CodingKeys: String, CodingKey {
+        case driverId, clients, mediaPeers, congressMode, audioEnabled, requireVideo, driverVideoConnected
+    }
 
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -232,6 +258,8 @@ public struct SessionSummary: Sendable, Equatable, Codable {
         try c.encode(mediaPeers, forKey: .mediaPeers)
         try c.encode(congressMode, forKey: .congressMode)
         try c.encode(audioEnabled, forKey: .audioEnabled)
+        try c.encode(requireVideo, forKey: .requireVideo)
+        try c.encode(driverVideoConnected, forKey: .driverVideoConnected)
     }
 }
 
@@ -283,10 +311,16 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
     case role(RoleUpdate)
     case status(StatusPayload)
     case pong(t: Double)
-    case error(code: ErrorCode, message: String)
+    case error(code: ErrorCode, message: String, motionId: Int? = nil)
     /// Someone pressed E-STOP (`by` is a client id or `local-ipad`). Sent to every joined client.
     /// The robot stays stopped until the driver sends a neutral drive.
-    case estop(by: ClientID, byName: String?)
+    case estop(by: ClientID, byName: String?, stopId: Int)
+
+    public struct RotationResume: Sendable, Equatable, Encodable {
+        public let clientId: ClientID
+        public let motionId: Int
+        public let remainingMs: Int
+    }
 
     public struct Welcome: Sendable, Equatable {
         public var v: Int
@@ -297,6 +331,7 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
         public var limits: DriveLimitsInfo
         public var server: ServerInfo
         public var status: StatusPayload
+        public var resumeRotation: RotationResume?
 
         public init(
             v: Int = DoubleKitInfo.protocolVersion, clientId: ClientID, role: Role, iceServers: [IceServer],
@@ -330,7 +365,7 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
 
     private enum CodingKeys: String, CodingKey {
         case type, v, clientId, role, iceServers, secure, limits, server, status, sdp, candidate, driverId,
-            driverName, reason, robot, ipad, session, ts, t, code, message, by, byName
+            driverName, reason, robot, ipad, session, ts, t, code, message, by, byName, stopId, motionId, resumeRotation
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -346,6 +381,7 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
             try c.encode(w.limits, forKey: .limits)
             try c.encode(w.server, forKey: .server)
             try c.encode(w.status, forKey: .status)
+            try c.encodeIfPresent(w.resumeRotation, forKey: .resumeRotation)
         case .answer(let sdp):
             try c.encode("answer", forKey: .type)
             try c.encode(sdp, forKey: .sdp)
@@ -367,11 +403,13 @@ public enum ServerMessage: Sendable, Equatable, Encodable {
         case .pong(let t):
             try c.encode("pong", forKey: .type)
             try c.encode(t, forKey: .t)
-        case .error(let code, let message):
+        case .error(let code, let message, let motionId):
+            try c.encodeIfPresent(motionId, forKey: .motionId)
             try c.encode("error", forKey: .type)
             try c.encode(code, forKey: .code)
             try c.encode(message, forKey: .message)
-        case .estop(let by, let byName):
+        case .estop(let by, let byName, let stopId):
+            try c.encode(stopId, forKey: .stopId)
             try c.encode("estop", forKey: .type)
             try c.encode(by, forKey: .by)
             try c.encodeIfPresent(byName, forKey: .byName)

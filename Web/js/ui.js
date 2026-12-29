@@ -43,6 +43,8 @@ export function getElements() {
     btnBoost: $('btn-boost'),
     btnFullscreen: $('btn-fullscreen'),
     joystick: $('joystick'),
+    rotateLeft: $('btn-rotate-left'),
+    rotateRight: $('btn-rotate-right'),
     poleUp: $('btn-pole-up'),
     poleDown: $('btn-pole-down'),
     park: $('btn-park'),
@@ -374,13 +376,14 @@ export function createUI(els) {
     const e = s.estop;
     const driver = s.role === 'driver';
     const held = driver && s.needsNeutral;
-    const show = !!e && s.conn === 'joined' && (held || performance.now() - e.at < ESTOP_BANNER_MS);
+    const recent = e && performance.now() - e.at < ESTOP_BANNER_MS;
+    const show = s.conn === 'joined' && (held || recent);
     els.estopBanner.hidden = !show;
     if (!show) return;
-    const text = held
-      ? `E-STOP by ${e.who}. Release the controls to re-arm.`
-      : driver ? `E-STOP by ${e.who}. The robot stopped; drive again when ready.`
-        : `E-STOP by ${e.who}. The robot stopped.`;
+    const prefix = recent ? `E-STOP by ${e.who}. ` : '';
+    const text = prefix + (held
+      ? 'Release the controls. If already released, tap the same controls again.'
+      : driver ? 'The robot stopped. Drive again when ready.' : 'The robot stopped.');
     if (els.estopBanner.textContent !== text) els.estopBanner.textContent = text;
   }
 
@@ -388,7 +391,9 @@ export function createUI(els) {
     const robot = s.status?.robot;
     let hint = '';
     let tone = '';
-    if (s.conn === 'joined' && robot) {
+    if (s.rotationPaused) {
+      hint = 'Rotation paused. Tap the lit arrow to cancel auto-resume.';
+    } else if (s.conn === 'joined' && robot) {
       if (!robot.connected) {
         hint = 'Robot offline: driving is unavailable';
         tone = 'bad';
@@ -464,16 +469,27 @@ export function createUI(els) {
 export function createStallDetector(video, onChange, timeoutMs = 1000) {
   let lastFrame = 0;
   let hadVideo = false;
+  let hasCurrentFrame = false;
   let stalled = false;
   let rvfcHandle = 0;
-  let lastTime = -1;
+  let lastCount = 0;
 
   const hasRVFC = typeof video.requestVideoFrameCallback === 'function';
+  function frameCount() {
+    // Firefox can report zero playback-quality frames for a live WebRTC stream.
+    if (typeof video.mozPaintedFrames === 'number') return video.mozPaintedFrames;
+    const quality = video.getVideoPlaybackQuality?.();
+    return quality ? quality.totalVideoFrames - quality.droppedVideoFrames : video.webkitDecodedFrameCount;
+  }
 
   function frame() {
     lastFrame = performance.now();
     hadVideo = true;
-    if (stalled) { stalled = false; onChange(false); }
+    if (!hasCurrentFrame || stalled) {
+      hasCurrentFrame = true;
+      stalled = false;
+      onChange(false);
+    }
   }
 
   function onRVFC() {
@@ -484,8 +500,10 @@ export function createStallDetector(video, onChange, timeoutMs = 1000) {
 
   const timer = setInterval(() => {
     if (!hasRVFC) {
-      // Fallback: currentTime advances while frames are presented.
-      if (video.currentTime !== lastTime && !video.paused) { lastTime = video.currentTime; frame(); }
+      // Audio alone can advance currentTime. Count video frames instead.
+      const count = frameCount();
+      if (count > lastCount && !video.paused && video.videoWidth) frame();
+      lastCount = count;
     }
     // Hidden tabs don't render frames; the controls stop driving there anyway.
     if (document.visibilityState === 'hidden') return;
@@ -496,15 +514,19 @@ export function createStallDetector(video, onChange, timeoutMs = 1000) {
   }, 200);
 
   return {
-    get hadVideo() { return hadVideo; },
+    get hasCurrentFrame() { return hasCurrentFrame; },
     /** Forget past frames, e.g. when the server says there's no media. */
     reset() {
       hadVideo = false;
+      hasCurrentFrame = false;
       if (stalled) { stalled = false; onChange(false); }
     },
     /** Re-arm after the <video> got a new source. */
     rearm() {
+      hasCurrentFrame = false;
+      onChange(stalled);
       lastFrame = performance.now();   // give frames a fresh second to show up
+      if (!hasRVFC) lastCount = frameCount();
       if (hasRVFC) {
         try { video.cancelVideoFrameCallback(rvfcHandle); } catch { /* ignore */ }
         rvfcHandle = video.requestVideoFrameCallback(onRVFC);
